@@ -1,0 +1,52 @@
+# Unity tarafından üretilen klasörler
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# Derlenmiş oyun çıktıları
+*.apk
+*.aab
+*.unitypackage
+*.app
+
+# IDE / çözüm dosyaları (Unity yeniden üretir)
+.vs/
+.vscode/
+.idea/
+.gradle/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+.vsconfig
+
+# Unity çökme / profil kayıtları
+sysinfo.txt
+crashlytics-build.properties
+*.stackdump
+
+# İşletim sistemi
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Üçüncü taraf belgeler ve kişisel uçuş kayıtları (telifli kılavuzlar depoya girmez)
+/Enzo/
+*.igc
+*.pdf

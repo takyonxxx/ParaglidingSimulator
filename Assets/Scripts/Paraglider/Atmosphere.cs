@@ -1,0 +1,988 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace ParaglidingSim
+{
+    /// <summary>Bir noktadaki hava durumu.</summary>
+    public struct AirSample
+    {
+        /// <summary>Yatay rüzgâr (m/s, havanın gittiği yön).</summary>
+        public Vector3 wind;
+        /// <summary>Havanın düşey hızı (m/s, + yukarı): termik + yamaç yükselmesi - lee çöküşü.</summary>
+        public float lift;
+        /// <summary>Türbülans şiddeti 0..1.</summary>
+        public float turbulence;
+        /// <summary>Yalnızca termikten gelen düşey hız (m/s).</summary>
+        public float thermal;
+        /// <summary>En çok katkı veren termiğin AirModel.Thermals içindeki sırası (-1 = yok).</summary>
+        public int thermalIndex;
+    }
+
+    /// <summary>Yerden kopan bir termik: güneş alan, kuru ya da sırt üstü bir noktadan çıkar, rüzgârla yatar.</summary>
+    public class Thermal
+    {
+        public Vector3 source;
+        /// <summary>Çekirdekteki azami tırmanma (m/s), öğle güneşinde.</summary>
+        public float strength;
+        public float radius;
+        public float period;
+        public float phase;
+        /// <summary>0..1: termiğin o anki canlılığı (termikler doğar ve söner).</summary>
+        public float activity;
+        public GameObject column;
+        public Mesh columnMesh;
+        public Material columnMat;
+        public Transform cloud;
+        public float cloudSize;
+        /// <summary>Bulutun o anki gelişmişliği 0..1: termik çalıştıkça yavaşça büyür, sönünce yavaşça dağılır.</summary>
+        public float cloudAmount;
+        /// <summary>Bulutun tam gelişmiş dikey kalınlığı (m) ve o anki yatay / dikey ölçeği.</summary>
+        public float cloudHeight, cloudWide = 1f, cloudTall = 1f;
+        /// <summary>Başlangıç termiği: sönmez, pilotun yakınında hep çalışır.</summary>
+        public bool pinned;
+        /// <summary>Kaynaktaki arazi normali: o anki güneş açısına göre termiğin gücünü belirler.</summary>
+        public Vector3 normal = Vector3.up;
+        /// <summary>Biçim düzensizliği için tohum.</summary>
+        public float seed;
+    }
+
+    /// <summary>
+    /// Hava modeli. Ölçüm değil, bilinen kurallara dayanan bir yaklaşımdır:
+    ///  - Güneş: enlem 38°K, yaz (deklinasyon +20°); yerel güneş öğlesi 13:00.
+    ///  - Rüzgâr: yere yakın zayıflar (gradyan), irtifayla artar.
+    ///  - Yamaç: rüzgârın çarptığı yamaçta hava yükselir, arkasında (lee) çöker ve türbülans yapar.
+    ///  - Termik: güneşe bakan, kuru ve dışbükey (sırt / tepe) yerlerden kopar; rüzgârla yatar;
+    ///    çevresinde çöküş halkası vardır; bulut tabanında biter. Güç günün saatine bağlıdır.
+    /// </summary>
+    public static class AirModel
+    {
+        public const float LatitudeDeg = 38f;
+        public const float DeclinationDeg = 20f;
+        public const float SolarNoonHour = 13f;
+
+        /// <summary>Günün saati (ondalık saat). Gerçek zamanla akar.</summary>
+        public static float TimeOfDay = 13f;
+        /// <summary>Rüzgârın estiği yön (derece, kuzeyden saat yönünde; 300 = kuzeybatıdan).</summary>
+        public static float WindFromDeg = 300f;
+        public static float WindKmh = 12f;
+        /// <summary>
+        /// Rüzgâr darbeliliği 0..1 (panel sürgüsü). 0 = düzgün esen rüzgâr; arttıkça rüzgâr hızı saniyeler
+        /// içinde sıçrar (darbe) ve düşer (durgunluk), yönü de oynar. Darbeler kanada doğrudan etki eder.
+        /// </summary>
+        public static float Gustiness = 0.4f;
+
+        /// <summary>
+        /// Bir noktadaki anlık rüzgâr: ortalama rüzgâr + dakikalar ölçeğinde yavaş değişim (her zaman) +
+        /// saniyeler ölçeğinde darbeler (Gustiness ile). Darbeler yer değiştirdikçe de değişir.
+        /// </summary>
+        public static Vector3 WindVector(Vector3 p, float agl)
+        {
+            float t = Time.time;
+            float slow = 2f * Mathf.PerlinNoise(t / 45f, 5.1f) - 1f;
+            float g1 = Mathf.PerlinNoise(t / 4.2f + p.x * 0.004f, 11.7f + p.z * 0.004f);
+            float g2 = 2f * Mathf.PerlinNoise(t / 1.3f + p.x * 0.010f, 31.3f + p.z * 0.010f) - 1f;
+            // Çarpık dağılım: çoğu zaman ortalamanın biraz altında, ara sıra sert darbe.
+            float gust = (1.9f * g1 * g1 - 0.48f) + 0.40f * g2;
+            float mult = Mathf.Max(0.1f, 1f + 0.22f * slow + 0.80f * Gustiness * gust);
+            float wob = (10f + 28f * Gustiness) * (2f * Mathf.PerlinNoise(t / 30f, 77.7f) - 1f)
+                        + 14f * Gustiness * (2f * Mathf.PerlinNoise(t / 3f + p.z * 0.006f, 91.1f) - 1f);
+            float to = (WindFromDeg + 180f + wob) * Mathf.Deg2Rad;
+            return new Vector3(Mathf.Sin(to), 0f, Mathf.Cos(to)) * (WindSpeedAt(agl, p.y) * mult);
+        }
+        public static bool ShowThermals = true;
+        /// <summary>
+        /// Hava sertliği 0..1 (panel sürgüsü). 0.5 = normal gün. Termik gücünü (x0.4 .. x1.6) ve türbülansı
+        /// (x0 .. x2) birlikte ölçekler. 0.5'in üstünde türbülanslı yerlerde kapanmalar olur.
+        /// </summary>
+        public static float Intensity = 0.5f;
+        public static float ThermalGain { get { return 0.4f + 1.2f * Intensity; } }
+        public static float TurbulenceGain { get { return 2f * Intensity; } }
+        public static bool VarioSound = true;
+
+        public static readonly List<Thermal> Thermals = new List<Thermal>();
+
+        /// <summary>Bulut tabanı (m, arazinin sıfır seviyesine göre). Öğleden sonra yükselir.</summary>
+        public static float CloudBase
+        {
+            get { return 1500f + 90f * Mathf.Clamp(TimeOfDay - 10f, 0f, 7f); }
+        }
+
+        /// <summary>Termik gücünün günün saatine göre çarpanı: 09:30'da başlar, 14:30'da en güçlü, 19:30'da biter.</summary>
+        public static float SolarFactor
+        {
+            get { return Mathf.Clamp01(Mathf.Sin(Mathf.PI * (TimeOfDay - 9.5f) / 10f)); }
+        }
+
+        /// <summary>Havanın gittiği yön (birim vektör). +Z kuzey, +X doğu.</summary>
+        public static Vector3 WindDir
+        {
+            get
+            {
+                float to = (WindFromDeg + 180f) * Mathf.Deg2Rad;
+                return new Vector3(Mathf.Sin(to), 0f, Mathf.Cos(to));
+            }
+        }
+
+        public static float WindSpeedAt(float agl, float y)
+        {
+            return WindKmh / 3.6f * (0.55f + 0.45f * Mathf.Clamp01(agl / 250f)) * (1f + 0.25f * Mathf.Clamp01(y / 2000f));
+        }
+
+        /// <summary>Güneşin yönü (yerden güneşe doğru birim vektör) ve yükseklik açısının sinüsü.</summary>
+        public static Vector3 SunDirection(float hour, out float sinElevation)
+        {
+            float h = (hour - SolarNoonHour) * 15f * Mathf.Deg2Rad;
+            float lat = LatitudeDeg * Mathf.Deg2Rad;
+            float dec = DeclinationDeg * Mathf.Deg2Rad;
+            float sinEl = Mathf.Sin(lat) * Mathf.Sin(dec) + Mathf.Cos(lat) * Mathf.Cos(dec) * Mathf.Cos(h);
+            float el = Mathf.Asin(Mathf.Clamp(sinEl, -1f, 1f));
+            float ax = -Mathf.Sin(h) * Mathf.Cos(dec);
+            float ay = (Mathf.Sin(dec) - sinEl * Mathf.Sin(lat)) / Mathf.Cos(lat);
+            float az = Mathf.Atan2(ax, ay);
+            sinElevation = sinEl;
+            float ce = Mathf.Cos(el);
+            return new Vector3(Mathf.Sin(az) * ce, Mathf.Sin(el), Mathf.Cos(az) * ce);
+        }
+
+        /// <summary>Termik ekseninin, kaynağın zrel metre üstündeki rüzgâr altı kayması (m).</summary>
+        public static float Lean(Thermal t, float zrel)
+        {
+            return (WindKmh / 3.6f) * zrel / CoreClimb(t);
+        }
+
+        /// <summary>Termik çekirdeğindeki havanın tipik yükselme hızı (m/s); sütunun yatıklığını belirler.</summary>
+        public static float CoreClimb(Thermal t)
+        {
+            return Mathf.Max(1.5f, 0.9f * t.strength);
+        }
+
+        /// <summary>
+        /// Termiğin zrel yüksekliğindeki yarıçapı. Düzgün bir boru değildir: yerde geniş bir toplanma
+        /// alanı, ortada daralma, yukarı doğru genişleme ve bulut tabanında mantar gibi açılma; ayrıca
+        /// yükseklik boyunca düzensiz şişip daralır.
+        /// </summary>
+        public static float RadiusAt(Thermal t, float zrel)
+        {
+            float top = Mathf.Max(200f, CloudBase - t.source.y);
+            float f = Mathf.Clamp01(zrel / top);
+            // Bulut tabanına yaklaşırken termik yayılır ve bulutun altını kaplar.
+            float bulge = Mathf.Clamp01((f - 0.70f) / 0.30f);
+            float r = t.radius * (0.70f + 0.45f * f + 0.60f * Mathf.Exp(-zrel / 140f) + 1.55f * bulge * bulge);
+            return r * (0.85f + 0.30f * Mathf.PerlinNoise(zrel * 0.006f, t.seed + 9.1f));
+        }
+
+        /// <summary>Termik ekseninin zrel yüksekliğindeki yeri: rüzgârla yatar ve hafifçe kıvrılır.</summary>
+        public static Vector3 Center(Thermal t, float zrel)
+        {
+            Vector3 dir = WindDir;
+            Vector3 perp = new Vector3(dir.z, 0f, -dir.x);
+            float k = Mathf.Clamp01(zrel / 200f);
+            float side = t.radius * 0.45f * k * (2f * Mathf.PerlinNoise(zrel * 0.0035f, t.seed) - 1f);
+            float along = t.radius * 0.30f * k * (2f * Mathf.PerlinNoise(zrel * 0.0030f, t.seed + 33.3f) - 1f);
+            return t.source + dir * (Lean(t, zrel) + along) + perp * side + Vector3.up * zrel;
+        }
+
+        /// <summary>
+        /// Noktanın bulut içinde olma derecesi 0..1 (0 = açık hava, 1 = bulutun derininde). Bulut, termiğin
+        /// tepesinde düz tabanlı bir kubbe olarak düşünülür.
+        /// </summary>
+        public static float CloudDensity(Vector3 p)
+        {
+            float best = 0f;
+            for (int i = 0; i < Thermals.Count; i++)
+            {
+                Thermal t = Thermals[i];
+                if (t.cloud == null || t.cloudAmount < 0.05f) continue;
+                Vector3 c = t.cloud.position;
+                float dy = p.y - c.y;
+                float hgt = t.cloudHeight * t.cloudTall;
+                if (dy < 0f || dy > hgt) continue;
+                float a = 0.46f * t.cloudSize * t.cloudWide;
+                float dx = p.x - c.x, dz = p.z - c.z;
+                float d = Mathf.Sqrt(dx * dx + dz * dz);
+                // Kubbe: yükseldikçe daralır.
+                a *= Mathf.Sqrt(Mathf.Clamp01(1f - 0.8f * dy / Mathf.Max(hgt, 1f)));
+                if (d > a) continue;
+                float dens = Mathf.Clamp01(dy / 45f) * Mathf.Clamp01((a - d) / 80f);
+                if (dens > best) best = dens;
+            }
+            return best;
+        }
+
+        public static AirSample Sample(Vector3 p)
+        {
+            AirSample s = new AirSample();
+            float ground = SimEnvironment.Height(p.x, p.z);
+            float agl = Mathf.Max(0f, p.y - ground);
+            Vector3 dir = WindDir;
+            s.wind = WindVector(p, agl);
+
+            // --- Yamaç yükselmesi ve lee ---
+            const float e = 45f;
+            float hx = (SimEnvironment.Height(p.x + e, p.z) - SimEnvironment.Height(p.x - e, p.z)) / (2f * e);
+            float hz = (SimEnvironment.Height(p.x, p.z + e) - SimEnvironment.Height(p.x, p.z - e)) / (2f * e);
+            float along = hx * dir.x + hz * dir.z;             // + = arazi rüzgârın gittiği yönde yükseliyor
+            float fullWind = WindKmh / 3.6f;
+            float ridge = along * fullWind * 1.15f * Mathf.Exp(-agl / 220f);
+            // Lee izi sırtın rüzgâr altına doğru uzar: 300 m rüzgâr üstündeki eğime de bak.
+            float ux = p.x - dir.x * 300f, uz = p.z - dir.z * 300f;
+            float uhx = (SimEnvironment.Height(ux + e, uz) - SimEnvironment.Height(ux - e, uz)) / (2f * e);
+            float uhz = (SimEnvironment.Height(ux, uz + e) - SimEnvironment.Height(ux, uz - e)) / (2f * e);
+            float upAlong = uhx * dir.x + uhz * dir.z;
+            float windK = Mathf.Clamp01(WindKmh / 25f);
+            float lee = Mathf.Max(Mathf.Clamp01(-along * 3f), 0.7f * Mathf.Clamp01(-upAlong * 3f)) * Mathf.Exp(-agl / 320f);
+            if (upAlong < 0f) ridge += upAlong * fullWind * 0.5f * Mathf.Exp(-agl / 320f);
+            s.lift = ridge;
+            float turb = lee * (0.35f + 0.9f * windK) * windK * 2.2f;
+            // Mekanik türbülans: darbeli ve güçlü rüzgâr yere yakın havayı karıştırır.
+            turb += 0.45f * Gustiness * windK * (0.35f + 0.65f * Mathf.Exp(-agl / 350f));
+
+            // --- Termikler ---
+            float solar = SolarFactor;
+            float cloudBase = CloudBase;
+            float th = 0f;
+            float gain = ThermalGain;
+            float bestContrib = 0.3f;
+            s.thermalIndex = -1;
+            float drag = 0f;       // termik içindeki havanın rüzgâra göre geride kalma oranı
+            if (solar > 0.01f)
+            {
+                for (int i = 0; i < Thermals.Count; i++)
+                {
+                    Thermal t = Thermals[i];
+                    if (t.activity < 0.02f) continue;
+                    float zrel = p.y - t.source.y;
+                    if (zrel < 0f) continue;
+                    float top = Mathf.Max(200f, cloudBase - t.source.y);
+                    // Kaldırma bulut tabanında bitmez: bulutun içinde, kalınlığının büyük kısmı boyunca zayıflayarak sürer.
+                    float inCloud = Mathf.Max(150f, 0.8f * t.cloudHeight * t.cloudTall);
+                    if (zrel > top + inCloud) continue;
+                    Vector3 axis = Center(t, zrel);
+                    float dx = p.x - axis.x;
+                    float dz = p.z - axis.z;
+                    float r = RadiusAt(t, zrel);
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 > 9f * r * r) continue;
+                    float d = Mathf.Sqrt(d2);
+                    // Yerden kopuş: ilk 120 m'de güçlenir; bulut tabanında söner.
+                    float shape = Mathf.Clamp01(zrel / 120f);
+                    if (zrel > top) shape *= 0.9f * Mathf.Clamp01(1f - (zrel - top) / inCloud);
+                    else shape *= 0.75f + 0.25f * Mathf.Clamp01((top - zrel) / 300f) + 0.15f * Mathf.Clamp01(1f - (top - zrel) / 200f);
+                    float w0 = t.strength * solar * t.activity * shape * gain;
+                    float q = d / r;
+                    // Çekirdek düz tepeli: ortada geniş ve düzgün bir yükselme, kenarda hızlı düşüş.
+                    float core = Mathf.Exp(-q * q * q);
+                    // Termik havası yerden gelir ve çevredeki rüzgârdan yavaş sürüklenir; bu yüzden içinde
+                    // dönen kanat sütunla birlikte yükselir, rüzgâr altından dışarı düşmez.
+                    drag = Mathf.Max(drag, core * t.activity * 1.05f / CoreClimb(t));
+                    float ring = (q - 1.9f) / 0.6f;
+                    float contrib = w0 * (core - 0.22f * Mathf.Exp(-ring * ring));
+                    th += contrib;
+                    if (contrib > bestContrib) { bestContrib = contrib; s.thermalIndex = i; }
+                    // Türbülans çekirdekte değil, termiğin dış kenarındadır (yükselen ve çöken havanın sınırı).
+                    float edge = (q - 1.3f) / 0.30f;
+                    turb += 0.07f * w0 * Mathf.Exp(-edge * edge);
+                }
+            }
+            s.wind *= 1f - Mathf.Clamp(drag, 0f, 0.6f);
+            s.thermal = th;
+            s.lift += th;
+            s.turbulence = Mathf.Clamp01((0.05f + 0.07f * solar + turb) * TurbulenceGain);
+            return s;
+        }
+    }
+
+    /// <summary>
+    /// Gökyüzü ve hava: güneşi saate göre yerleştirir, termikleri araziden üretir, termik sütunlarını
+    /// (saydam kırmızı) ve kümülüs bulutlarını çizer, vario sesini üretir.
+    /// </summary>
+    public class Atmosphere : MonoBehaviour
+    {
+        public static Atmosphere Instance { get; private set; }
+
+        Light _sun;
+        Material _sky;
+        Material _cloudMat, _cloudBaseMat, _cloudHaloMat;
+        readonly List<Transform> _extraClouds = new List<Transform>();
+        float _lastWindDeg = -999f, _lastWindKmh = -999f, _lastBase = -999f;
+        float _giTimer, _rebuildTimer;
+        FlightSim _sim;
+        VarioAudio _vario;
+
+        void Awake()
+        {
+            Instance = this;
+        }
+
+        void Start()
+        {
+            SetupSun();
+            BuildThermals();
+            BuildClouds();
+            SetupVario();
+            UpdateSun(true);
+        }
+
+        void SetupSun()
+        {
+            _sun = RenderSettings.sun;
+            if (_sun == null)
+            {
+                Light[] lights = FindObjectsByType<Light>(FindObjectsSortMode.None);
+                for (int i = 0; i < lights.Length; i++)
+                    if (lights[i].type == LightType.Directional) { _sun = lights[i]; break; }
+            }
+            if (_sun == null)
+            {
+                GameObject go = new GameObject("Sun");
+                _sun = go.AddComponent<Light>();
+                _sun.type = LightType.Directional;
+                _sun.shadows = LightShadows.Soft;
+            }
+            RenderSettings.sun = _sun;
+            Material sky = RenderSettings.skybox;
+            if (sky != null)
+            {
+                _sky = new Material(sky);
+                // Daha gerçekçi güneş: küçük, parlak disk ve çevresinde yumuşak hale.
+                if (_sky.HasProperty("_SunSize")) _sky.SetFloat("_SunSize", 0.042f);
+                if (_sky.HasProperty("_SunSizeConvergence")) _sky.SetFloat("_SunSizeConvergence", 3.2f);
+                // Ufuk altı pus rengindedir: uzaktaki arazi de aynı renge solduğu için ufuk çizgisi yumuşar.
+                if (_sky.HasProperty("_SkyTint")) _sky.SetColor("_SkyTint", new Color(0.36f, 0.52f, 0.72f));
+                if (_sky.HasProperty("_GroundColor")) _sky.SetColor("_GroundColor", SimEnvironment.HazeColor);
+                RenderSettings.skybox = _sky;
+            }
+        }
+
+        void UpdateSun(bool force)
+        {
+            float sinEl;
+            Vector3 dir = AirModel.SunDirection(AirModel.TimeOfDay, out sinEl);
+            Shader.SetGlobalVector("_PgSunDir", new Vector4(dir.x, Mathf.Max(dir.y, 0.05f), dir.z, 0f));
+            // Pus ve yer ışığı güneşle birlikte değişir: alçak güneşte pus ısınır ve kararır.
+            float dayK = Mathf.Clamp01(sinEl * 1.8f);
+            Color haze = Color.Lerp(new Color(0.80f, 0.55f, 0.40f), SimEnvironment.HazeColor, Mathf.Clamp01(sinEl * 2.6f))
+                         * Mathf.Lerp(0.35f, 1f, dayK);
+            Shader.SetGlobalColor("_PgHaze", haze);
+            Shader.SetGlobalFloat("_PgSunLight", Mathf.Lerp(0.15f, 1f, dayK));
+            if (_sky != null && _sky.HasProperty("_GroundColor")) _sky.SetColor("_GroundColor", haze);
+            if (_sun != null)
+            {
+                Vector3 d = dir;
+                if (d.y < 0.02f) { d.y = 0.02f; d.Normalize(); }
+                _sun.transform.rotation = Quaternion.LookRotation(-d, Vector3.up);
+                float k = Mathf.Clamp01(sinEl * 1.8f);
+                _sun.intensity = Mathf.Lerp(0.15f, 1.45f, k);
+                _sun.color = Color.Lerp(new Color(1f, 0.58f, 0.32f), new Color(1f, 0.97f, 0.90f), Mathf.Clamp01(sinEl * 2.4f));
+                if (_sky != null)
+                {
+                    if (_sky.HasProperty("_Exposure")) _sky.SetFloat("_Exposure", Mathf.Lerp(0.55f, 1.25f, k));
+                    if (_sky.HasProperty("_AtmosphereThickness"))
+                        _sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(1.6f, 0.95f, Mathf.Clamp01(sinEl * 2f)));
+                }
+            }
+            _giTimer -= Time.deltaTime;
+            if (force || _giTimer <= 0f)
+            {
+                _giTimer = 8f;
+                DynamicGI.UpdateEnvironment();
+            }
+        }
+
+        // ------------------------------------------------------------------ termikler
+
+        static float Convexity(float x, float z)
+        {
+            const float e2 = 180f;
+            float h = SimEnvironment.Height(x, z);
+            float around = 0.25f * (SimEnvironment.Height(x + e2, z) + SimEnvironment.Height(x - e2, z)
+                                    + SimEnvironment.Height(x, z + e2) + SimEnvironment.Height(x, z - e2));
+            return Mathf.Clamp((h - around) / 25f, -1f, 1f);
+        }
+
+        /// <summary>Yüzey türünün değiştiği sınır (kuru-yeşil, orman-açıklık): termiği koparan çizgiler.</summary>
+        static float SurfaceEdge(float x, float z)
+        {
+            const float e = 110f;
+            float dry = Mathf.Abs(SimEnvironment.Dryness(x + e, z) - SimEnvironment.Dryness(x - e, z))
+                        + Mathf.Abs(SimEnvironment.Dryness(x, z + e) - SimEnvironment.Dryness(x, z - e));
+            float forest = Mathf.Abs(SimEnvironment.ForestAt(x + e, z) - SimEnvironment.ForestAt(x - e, z))
+                           + Mathf.Abs(SimEnvironment.ForestAt(x, z + e) - SimEnvironment.ForestAt(x, z - e));
+            return Mathf.Clamp01(0.6f * dry + 0.6f * forest);
+        }
+
+        /// <summary>
+        /// Termik kaynaklarını araziden seçer. İki aşama vardır, gerçekte olduğu gibi:
+        ///  1) Toplayıcı: havanın ısındığı yer. Güneşi dik alan, kuru (kahverengi / bozkır, köy) yüzey iyi
+        ///     ısınır; yeşil-nemli yüzey ve orman ısıyı buharlaşmaya harcar. Rüzgârdan korunan yerler
+        ///     (rüzgâr altı yamaç, çukur, ağaçlarla çevrili açıklık) ısınan havayı tutar ve biriktirir;
+        ///     rüzgâra açık yerde hava ısınamadan süpürülür.
+        ///  2) Tetik: biriken sıcak havanın yerden koptuğu nokta. Sıcak hava rüzgârla ve yamaç yukarı
+        ///     sürüklenir; bir sırt hattında, tepede ya da yüzeyin değiştiği sınırda (kuru-yeşil, orman
+        ///     kenarı) kopar. Termiğin kaynağı bu tetik noktasıdır; gücü toplayıcıya bağlıdır.
+        /// Seçim açılıştaki rüzgâr yönüne göre yapılır.
+        /// </summary>
+        void BuildThermals()
+        {
+            AirModel.Thermals.Clear();
+            System.Random rng = new System.Random(4217);
+            float half = SimEnvironment.TerrainSize * 0.5f - 500f;
+            float sinEl;
+            Vector3 sun = AirModel.SunDirection(14f, out sinEl);   // öğleden sonra güneşi
+            Vector3 wind = AirModel.WindDir;
+            float windK = Mathf.Clamp01(AirModel.WindKmh / 20f);
+            const int candidates = 1400;
+            List<Vector4> list = new List<Vector4>(candidates);    // tetik x, tetik z, puan, tetik yüksekliği
+            List<Vector3> normals = new List<Vector3>(candidates);
+            List<Vector4> info = new List<Vector4>(candidates);    // güneşlenme, kuruluk, korunma, tetik
+            float sumIns = 0f, sumDry = 0f, sumForest = 0f;
+            for (int i = 0; i < candidates; i++)
+            {
+                float x = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                float z = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                const float e = 60f;
+                float hxp = SimEnvironment.Height(x + e, z), hxm = SimEnvironment.Height(x - e, z);
+                float hzp = SimEnvironment.Height(x, z + e), hzm = SimEnvironment.Height(x, z - e);
+                float gx = (hxp - hxm) / (2f * e), gz = (hzp - hzm) / (2f * e);
+                Vector3 n = new Vector3(-gx, 1f, -gz).normalized;
+                float insolation = Mathf.Clamp01(Vector3.Dot(n, sun));
+                float dry = SimEnvironment.Dryness(x, z);
+                float forest = SimEnvironment.ForestAt(x, z);
+                float convex = Convexity(x, z);
+                // Köy: koyu çatılar, taş ve toprak; çevresinden sıcak ve kurudur.
+                float village = 0f;
+                for (int v = 0; v < SimEnvironment.VillageCentres.Count; v++)
+                {
+                    Vector3 vc = SimEnvironment.VillageCentres[v];
+                    float d2 = (vc.x - x) * (vc.x - x) + (vc.z - z) * (vc.z - z);
+                    if (d2 < 300f * 300f) village = Mathf.Max(village, 1f - Mathf.Sqrt(d2) / 300f);
+                }
+                // Rüzgârdan korunma: rüzgâr altı yamaç (arazi rüzgârın gittiği yönde alçalıyor), çukur ve
+                // ağaçlarla çevrili açıklık (kendisi ormansız, çevresi ormanlı).
+                float along = gx * wind.x + gz * wind.z;
+                float lee = Mathf.Clamp01(-along * 3.5f);
+                float bowl = Mathf.Clamp01(-convex);
+                float around = 0.25f * (SimEnvironment.ForestAt(x + 140f, z) + SimEnvironment.ForestAt(x - 140f, z)
+                                        + SimEnvironment.ForestAt(x, z + 140f) + SimEnvironment.ForestAt(x, z - 140f));
+                float clearing = Mathf.Clamp01(around - forest);
+                float shelter = Mathf.Clamp01(0.6f * lee + 0.4f * bowl + 0.7f * clearing);
+                float exposed = Mathf.Clamp01(along * 3.5f) * Mathf.Clamp01(convex);      // rüzgâra açık sırt yüzü
+                float surface = Mathf.Max(0.30f + 0.70f * dry, 0.85f * village) * (1f - 0.65f * forest);
+                float collector = insolation * surface * (1f + windK * (0.45f * shelter - 0.35f * exposed)) + 0.15f * village;
+
+                // Tetik araması: sıcak hava rüzgârla ve yamaç yukarı sürüklenir; yol üstündeki en belirgin
+                // sırt / sınır noktasında kopar.
+                Vector3 drift = new Vector3(wind.x * (0.3f + 0.7f * windK) + gx * 2.2f, 0f, wind.z * (0.3f + 0.7f * windK) + gz * 2.2f);
+                if (drift.sqrMagnitude < 1e-4f) drift = new Vector3(wind.x, 0f, wind.z);
+                drift.Normalize();
+                float tx = x, tz = z;
+                float bestTrig = Mathf.Max(0f, convex) + SurfaceEdge(x, z);
+                for (int k = 1; k <= 8; k++)
+                {
+                    float px = x + drift.x * 55f * k, pz = z + drift.z * 55f * k;
+                    if (Mathf.Abs(px) > half || Mathf.Abs(pz) > half) break;
+                    float trig = Mathf.Max(0f, Convexity(px, pz)) + SurfaceEdge(px, pz) - 0.04f * k;
+                    if (trig > bestTrig + 0.05f) { bestTrig = trig; tx = px; tz = pz; }
+                }
+                float score = collector * (0.75f + 0.35f * Mathf.Clamp01(bestTrig)) + 0.05f * (float)rng.NextDouble();
+                list.Add(new Vector4(tx, tz, score, SimEnvironment.Height(tx, tz)));
+                normals.Add(n);
+                info.Add(new Vector4(insolation, dry, shelter, bestTrig));
+                sumIns += insolation; sumDry += dry; sumForest += forest;
+            }
+            int[] order = new int[list.Count];
+            for (int i = 0; i < order.Length; i++) order[i] = i;
+            System.Array.Sort(order, (a, b) => list[b].z.CompareTo(list[a].z));
+            const float minSpacing = 750f;
+            const int maxThermals = 46;
+            float best = list[order[0]].z, worst = list[order[Mathf.Min(list.Count - 1, 400)]].z;
+            float selIns = 0f, selDry = 0f, selShelter = 0f, selTrig = 0f;
+            for (int i = 0; i < list.Count && AirModel.Thermals.Count < maxThermals; i++)
+            {
+                Vector4 c = list[order[i]];
+                bool ok = true;
+                for (int j = 0; j < AirModel.Thermals.Count; j++)
+                {
+                    Vector3 s = AirModel.Thermals[j].source;
+                    float dx = s.x - c.x, dz = s.z - c.y;
+                    if (dx * dx + dz * dz < minSpacing * minSpacing) { ok = false; break; }
+                }
+                if (!ok) continue;
+                Thermal t = new Thermal();
+                t.source = new Vector3(c.x, c.w, c.y);
+                float q = Mathf.InverseLerp(worst, best, c.z);
+                t.strength = Mathf.Lerp(2.4f, 5.2f, q) * (0.85f + 0.3f * (float)rng.NextDouble());
+                // Çoğu termik dar (75-135 m), yaklaşık dörtte biri geniş ve rahat dönülen türdendir (160-260 m).
+                t.radius = rng.NextDouble() < 0.27 ? Mathf.Lerp(160f, 260f, (float)rng.NextDouble())
+                                                   : Mathf.Lerp(75f, 135f, (float)rng.NextDouble());
+                t.period = Mathf.Lerp(900f, 1500f, (float)rng.NextDouble());
+                t.phase = (float)rng.NextDouble();
+                t.activity = 1f;
+                t.normal = normals[order[i]];
+                t.seed = (float)rng.NextDouble() * 100f;
+                AirModel.Thermals.Add(t);
+                Vector4 inf = info[order[i]];
+                selIns += inf.x; selDry += inf.y; selShelter += inf.z; selTrig += inf.w;
+            }
+            int nSel = Mathf.Max(1, AirModel.Thermals.Count);
+            // Denetim özeti: seçilen kaynakların, rastgele arazi noktalarının ortalamasına göre nerede durduğu.
+            SourceReport = "Termik kaynakları: " + AirModel.Thermals.Count + " / " + candidates + " aday"
+                           + " | güneşlenme " + (selIns / nSel).ToString("F2") + " (arazi ort. " + (sumIns / candidates).ToString("F2") + ")"
+                           + " | kuruluk " + (selDry / nSel).ToString("F2") + " (arazi ort. " + (sumDry / candidates).ToString("F2") + ")"
+                           + " | korunma " + (selShelter / nSel).ToString("F2")
+                           + " | tetik " + (selTrig / nSel).ToString("F2")
+                           + " | arazi orman ort. " + (sumForest / candidates).ToString("F2");
+            Debug.Log(SourceReport);
+            AddStartThermal();
+        }
+
+        /// <summary>Son termik kaynağı seçiminin özeti (Player.log'a da yazılır).</summary>
+        public static string SourceReport = "";
+
+        /// <summary>
+        /// Başlangıçta pilotun hemen önünde, kendi irtifasında içine girebileceği bir termik. Termik rüzgârla
+        /// yattığı için kaynağı, ekseni pilotun yüksekliğinde hedef noktadan geçecek şekilde rüzgâr üstüne konur.
+        /// </summary>
+        void AddStartThermal()
+        {
+            ParagliderWing wing = ParagliderWing.Instance;
+            Vector3 pos = wing != null ? wing.transform.position : new Vector3(0f, SimEnvironment.StartHeightAboveGround, 0f);
+            Vector3 fwd = wing != null ? wing.transform.forward : Vector3.forward;
+            fwd.y = 0f;
+            if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
+            fwd.Normalize();
+            Vector3 target = pos + fwd * 380f;
+            Thermal t = new Thermal();
+            t.strength = 4.2f;
+            t.radius = 190f;
+            t.period = 1200f;
+            t.phase = 0f;
+            t.activity = 1f;
+            t.pinned = true;
+            t.seed = 12.5f;
+            Vector3 dir = AirModel.WindDir;
+            Vector3 src = target;
+            for (int i = 0; i < 4; i++)
+            {
+                src.y = SimEnvironment.Height(src.x, src.z);
+                float lean = AirModel.Lean(t, Mathf.Max(0f, pos.y - src.y));
+                src.x = target.x - dir.x * lean;
+                src.z = target.z - dir.z * lean;
+            }
+            src.y = SimEnvironment.Height(src.x, src.z);
+            t.source = src;
+            AirModel.Thermals.Add(t);
+        }
+
+        Material NewMat(Color c, bool transparent)
+        {
+            if (transparent)
+            {
+                // Saydam, ışıksız malzeme hazır bir varlıktan gelir: derlenmiş oyunda saydam gölgelendirici
+                // çeşidinin bulunmasını bu sağlar (çalışma anında anahtar açmak yetmez).
+                Material glow = Resources.Load<Material>("Paraglider/AirGlow");
+                if (glow != null)
+                {
+                    Material g = new Material(glow);
+                    if (g.HasProperty("_BaseColor")) g.SetColor("_BaseColor", c);
+                    if (g.HasProperty("_Color")) g.SetColor("_Color", c);
+                    if (g.HasProperty("_Cull")) g.SetFloat("_Cull", 0f);
+                    g.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+                    return g;
+                }
+            }
+            Material template = Resources.Load<Material>("Paraglider/WingCloth");
+            Material m;
+            if (template != null) m = new Material(template);
+            else
+            {
+                Shader sh = Shader.Find("Universal Render Pipeline/Lit");
+                if (sh == null) sh = Shader.Find("Standard");
+                m = new Material(sh);
+            }
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0f);
+            if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", 0f);
+            if (m.HasProperty("_Cull")) m.SetFloat("_Cull", 0f);
+            if (transparent) ParagliderWing.MakeTransparent(m, c);
+            else
+            {
+                if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
+                if (m.HasProperty("_Color")) m.SetColor("_Color", c);
+            }
+            return m;
+        }
+
+        /// <summary>Termik sütunu: kaynaktan bulut tabanına, rüzgârla yatan saydam kırmızı boru.</summary>
+        void BuildColumn(Thermal t)
+        {
+            const int rings = 26;
+            const int seg = 18;
+            if (t.column == null)
+            {
+                t.column = new GameObject("Thermal");
+                t.column.transform.SetParent(transform, false);
+                t.columnMesh = new Mesh();
+                t.columnMesh.name = "ThermalColumn";
+                t.column.AddComponent<MeshFilter>().sharedMesh = t.columnMesh;
+                MeshRenderer mr = t.column.AddComponent<MeshRenderer>();
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                t.columnMat = NewMat(new Color(1f, 0.10f, 0.06f, 0.05f), true);
+                mr.sharedMaterial = t.columnMat;
+            }
+            // İç içe üç kabuk: üst üste binen soluk katmanlar kenarı yumuşak, ortası koyu bir bulut gibi
+            // görünür. Yarıçap açıya ve yüksekliğe göre düzensizdir.
+            float top = Mathf.Max(200f, AirModel.CloudBase - t.source.y);
+            float[] shell = { 0.42f, 0.78f, 1.12f };
+            int per = (rings + 1) * seg;
+            Vector3[] v = new Vector3[per * shell.Length];
+            int[] tris = new int[rings * seg * 6 * shell.Length];
+            int k = 0;
+            for (int sh = 0; sh < shell.Length; sh++)
+            {
+                for (int i = 0; i <= rings; i++)
+                {
+                    float f = i / (float)rings;
+                    // Sütun bulut tabanının biraz üstüne, bulutun içine kadar uzar: açık üst ağızları
+                    // (alttan bakınca halka gibi görünen kenarlar) bulutun içinde kalır.
+                    float z = (top + 110f) * f;
+                    float r = AirModel.RadiusAt(t, z) * shell[sh];
+                    Vector3 c = AirModel.Center(t, z);
+                    for (int j = 0; j < seg; j++)
+                    {
+                        float a = 2f * Mathf.PI * j / seg;
+                        float ca = Mathf.Cos(a), sa = Mathf.Sin(a);
+                        float wob = 0.80f + 0.40f * Mathf.PerlinNoise(ca * 1.4f + t.seed + sh * 7f, sa * 1.4f + z * 0.004f);
+                        v[sh * per + i * seg + j] = c + new Vector3(ca * r * wob, 0f, sa * r * wob);
+                    }
+                }
+                for (int i = 0; i < rings; i++)
+                {
+                    for (int j = 0; j < seg; j++)
+                    {
+                        int j1 = (j + 1) % seg;
+                        int a = sh * per + i * seg + j, a1 = sh * per + i * seg + j1, b = a + seg, b1 = a1 + seg;
+                        tris[k++] = a; tris[k++] = b; tris[k++] = b1;
+                        tris[k++] = a; tris[k++] = b1; tris[k++] = a1;
+                    }
+                }
+            }
+            t.columnMesh.Clear();
+            t.columnMesh.vertices = v;
+            t.columnMesh.triangles = tris;
+            t.columnMesh.RecalculateNormals();
+            t.columnMesh.RecalculateBounds();
+        }
+
+        // ------------------------------------------------------------------ bulutlar
+
+        /// <summary>
+        /// Kümülüs: tabanı düz ve geniş, üstü karnabahar gibi kabaran bulut. Büyük kütleler gövdeyi,
+        /// üstlerine binen küçük kütleler kabarık tepeleri oluşturur; taban seviyesinin altı kesilir.
+        /// height: bulutun dikey gelişimi (güçlü termik = yüksek bulut).
+        /// </summary>
+        Mesh BuildCloudMesh(System.Random rng, float size, float height)
+        {
+            const int lat = 9;
+            const int lon = 14;
+            int big = 10 + rng.Next(5);
+            int small = 26 + rng.Next(14);
+            List<Vector3> verts = new List<Vector3>((big + small) * (lat + 1) * lon);
+            List<int> tris = new List<int>((big + small) * lat * lon * 6);
+            List<Vector4> bodies = new List<Vector4>(big);
+            for (int b = 0; b < big + small; b++)
+            {
+                Vector3 c;
+                float rad, squash;
+                if (b < big)
+                {
+                    // Gövde: tabana oturan geniş kütleler, ortada daha yüksek.
+                    float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
+                    float dist = Mathf.Sqrt((float)rng.NextDouble()) * 0.85f;
+                    float near = 1f - dist;
+                    rad = size * Mathf.Lerp(0.20f, 0.32f, (float)rng.NextDouble()) * (0.60f + 0.55f * near);
+                    c = new Vector3(Mathf.Cos(ang) * dist * size * 0.50f, 0f, Mathf.Sin(ang) * dist * size * 0.40f);
+                    c.y = height * Mathf.Lerp(0.10f, 0.55f, (float)rng.NextDouble()) * (0.35f + near);
+                    squash = Mathf.Lerp(0.70f, 0.95f, (float)rng.NextDouble());
+                    bodies.Add(new Vector4(c.x, c.y, c.z, rad));
+                }
+                else
+                {
+                    // Kabarcıklar: bir gövdenin üst yarısına oturur (karnabahar dokusu).
+                    Vector4 host = bodies[rng.Next(bodies.Count)];
+                    float a1 = (float)rng.NextDouble() * Mathf.PI * 2f;
+                    float up = Mathf.Lerp(0.25f, 1.0f, (float)rng.NextDouble());
+                    float side = Mathf.Sqrt(Mathf.Max(0f, 1f - up * up));
+                    rad = host.w * Mathf.Lerp(0.32f, 0.55f, (float)rng.NextDouble());
+                    c = new Vector3(host.x + Mathf.Cos(a1) * side * host.w * 0.85f, host.y + up * host.w * 0.75f,
+                        host.z + Mathf.Sin(a1) * side * host.w * 0.85f);
+                    squash = 0.9f;
+                }
+                int b0 = verts.Count;
+                for (int i = 0; i <= lat; i++)
+                {
+                    float vv = Mathf.PI * i / lat;
+                    float y = Mathf.Cos(vv), rr = Mathf.Sin(vv);
+                    for (int j = 0; j < lon; j++)
+                    {
+                        float u = 2f * Mathf.PI * j / lon;
+                        // Küre yüzeyi hafifçe pürüzlü: tam yuvarlak görünmesin.
+                        float bump = 1f + 0.10f * Mathf.Sin(u * 3f + b) * rr + 0.07f * Mathf.Cos(vv * 4f + b * 1.7f);
+                        Vector3 pnt = c + new Vector3(rr * Mathf.Cos(u) * rad * bump, y * rad * squash * bump, rr * Mathf.Sin(u) * rad * bump);
+                        if (pnt.y < 0f) pnt.y = 0f;                 // düz taban
+                        verts.Add(pnt);
+                    }
+                }
+                for (int i = 0; i < lat; i++)
+                {
+                    for (int j = 0; j < lon; j++)
+                    {
+                        int j1 = (j + 1) % lon;
+                        int a = b0 + i * lon + j, a1 = b0 + i * lon + j1, d = a + lon, d1 = a1 + lon;
+                        tris.Add(a); tris.Add(a1); tris.Add(d1);
+                        tris.Add(a); tris.Add(d1); tris.Add(d);
+                    }
+                }
+            }
+            Mesh m = new Mesh();
+            m.name = "Cumulus";
+            m.SetVertices(verts);
+            m.SetTriangles(tris, 0);
+            m.RecalculateNormals();
+            m.RecalculateBounds();
+            return m;
+        }
+
+        /// <summary>Bulut tabanı: bulutun altında duran yassı, gri gölgeli disk.</summary>
+        Mesh BuildCloudBaseMesh(float size)
+        {
+            const int seg = 28;
+            Vector3[] v = new Vector3[seg + 1];
+            int[] t = new int[seg * 3];
+            v[0] = new Vector3(0f, -2f, 0f);
+            for (int i = 0; i < seg; i++)
+            {
+                float a = 2f * Mathf.PI * i / seg;
+                float rr = 0.86f + 0.14f * Mathf.PerlinNoise(Mathf.Cos(a) * 1.5f + size * 0.01f, Mathf.Sin(a) * 1.5f);
+                v[i + 1] = new Vector3(Mathf.Cos(a) * size * 0.56f * rr, -2f, Mathf.Sin(a) * size * 0.45f * rr);
+                t[i * 3] = 0; t[i * 3 + 1] = i + 1; t[i * 3 + 2] = (i + 1) % seg + 1;
+            }
+            Mesh m = new Mesh();
+            m.name = "CumulusBase";
+            m.vertices = v;
+            m.triangles = t;
+            m.RecalculateNormals();
+            m.RecalculateBounds();
+            return m;
+        }
+
+        Transform NewCloud(System.Random rng, float size, float height)
+        {
+            GameObject go = new GameObject("Cloud");
+            go.transform.SetParent(transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = BuildCloudMesh(rng, size, height);
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            mr.sharedMaterial = _cloudMat;
+            return go.transform;
+        }
+
+        /// <summary>
+        /// Bulut malzemesi: kenarları bakış açısına göre saydamlaşan yumuşak gölgelendirici. Bulunamazsa
+        /// (derleme sorunu) eski katı beyaz malzemeye düşer.
+        /// </summary>
+        Material NewCloudMaterial()
+        {
+            Shader soft = Resources.Load<Shader>("Paraglider/SoftCloud");
+            if (soft == null) soft = Shader.Find("ParaglidingSim/SoftCloud");
+            if (soft != null && soft.isSupported)
+            {
+                Material m = new Material(soft);
+                m.SetColor("_Color", new Color(1f, 1f, 1f, 1f));
+                m.SetColor("_Shade", new Color(0.60f, 0.65f, 0.74f, 1f));
+                m.SetFloat("_Softness", 2.0f);
+                m.SetFloat("_Opacity", 0.92f);
+                m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 5;
+                return m;
+            }
+            return NewMat(new Color(0.98f, 0.98f, 0.99f, 1f), false);
+        }
+
+        void BuildClouds()
+        {
+            _cloudMat = NewCloudMaterial();
+            _cloudBaseMat = NewMat(new Color(0.55f, 0.57f, 0.62f, 0.92f), true);
+            _cloudHaloMat = NewMat(new Color(1f, 1f, 1f, 0.20f), true);
+            System.Random rng = new System.Random(991);
+            for (int i = 0; i < AirModel.Thermals.Count; i++)
+            {
+                Thermal t = AirModel.Thermals[i];
+                // Bulutun genişliği termiğin tepedeki genişliğiyle, yüksekliği gücüyle orantılıdır.
+                float q = Mathf.InverseLerp(2.2f, 5.6f, t.strength);
+                t.cloudSize = Mathf.Min(1500f, t.radius * Mathf.Lerp(5.0f, 7.5f, q));
+                t.cloudHeight = Mathf.Lerp(150f, 420f, q);
+                t.cloud = NewCloud(rng, t.cloudSize, t.cloudHeight);
+                t.cloudAmount = 0.6f;
+            }
+            // Ufka doğru uzak bulutlar (yalnızca görüntü).
+            float far = SimEnvironment.TerrainSize * 0.5f;
+            for (int i = 0; i < 30; i++)
+            {
+                float a = (float)rng.NextDouble() * Mathf.PI * 2f;
+                float d = far * Mathf.Lerp(1.15f, 2.6f, (float)rng.NextDouble());
+                float sz = Mathf.Lerp(600f, 1400f, (float)rng.NextDouble());
+                Transform c = NewCloud(rng, sz, sz * Mathf.Lerp(0.25f, 0.5f, (float)rng.NextDouble()));
+                c.position = new Vector3(Mathf.Cos(a) * d, 0f, Mathf.Sin(a) * d);
+                _extraClouds.Add(c);
+            }
+        }
+
+        // ------------------------------------------------------------------ vario
+
+        void SetupVario()
+        {
+            AudioListener listener = FindFirstObjectByType<AudioListener>();
+            GameObject host;
+            if (listener != null) host = listener.gameObject;
+            else
+            {
+                host = Camera.main != null ? Camera.main.gameObject : gameObject;
+                host.AddComponent<AudioListener>();
+            }
+            _vario = host.GetComponent<VarioAudio>();
+            if (_vario == null) _vario = host.AddComponent<VarioAudio>();
+        }
+
+        void Update()
+        {
+            // Zaman gerçek hızda akar.
+            AirModel.TimeOfDay += Time.deltaTime / 3600f;
+            if (AirModel.TimeOfDay >= 24f) AirModel.TimeOfDay -= 24f;
+            UpdateSun(false);
+
+            _rebuildTimer -= Time.deltaTime;
+            bool windChanged = _rebuildTimer <= 0f
+                               && (Mathf.Abs(_lastWindDeg - AirModel.WindFromDeg) > 0.5f
+                                   || Mathf.Abs(_lastWindKmh - AirModel.WindKmh) > 0.25f
+                                   || Mathf.Abs(_lastBase - AirModel.CloudBase) > 12f);
+            if (windChanged) _rebuildTimer = 0.35f;
+            float tNow = Time.time;
+            float sinElNow;
+            Vector3 sunNow = AirModel.SunDirection(AirModel.TimeOfDay, out sinElNow);
+            float solar = AirModel.SolarFactor;
+            float cloudBase = AirModel.CloudBase;
+            Vector3 dir = AirModel.WindDir;
+            for (int i = 0; i < AirModel.Thermals.Count; i++)
+            {
+                Thermal t = AirModel.Thermals[i];
+                // Yaşam döngüsü: termik zamanının ~%70'inde canlıdır.
+                float cyc = 0.5f + 0.5f * Mathf.Sin(2f * Mathf.PI * (tNow / t.period + t.phase));
+                // O anki güneş açısı: güneşi dik alan yamaç güçlü, gölgede kalan zayıf termik verir
+                // (sabah doğu, öğleden sonra batı yamaçları çalışır).
+                float sunK = Mathf.Lerp(0.35f, 1.10f, Mathf.Clamp01(Vector3.Dot(t.normal, sunNow) / 0.95f));
+                t.activity = t.pinned ? 1f : Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((cyc - 0.12f) / 0.30f)) * sunK;
+                if (windChanged || t.column == null) BuildColumn(t);
+                float vis = t.activity * solar;
+                bool show = AirModel.ShowThermals && vis > 0.04f;
+                if (t.column.activeSelf != show) t.column.SetActive(show);
+                if (show)
+                {
+                    Color c = new Color(1f, 0.10f, 0.06f, 0.018f + 0.010f * vis * t.strength);
+                    if (t.columnMat.HasProperty("_BaseColor")) t.columnMat.SetColor("_BaseColor", c);
+                    if (t.columnMat.HasProperty("_Color")) t.columnMat.SetColor("_Color", c);
+                }
+                if (t.cloud != null)
+                {
+                    float top = Mathf.Max(200f, cloudBase - t.source.y);
+                    Vector3 p = AirModel.Center(t, top);
+                    p.y = cloudBase;
+                    t.cloud.position = p;
+                    // Bulut termiği gecikmeyle izler: termik çalıştıkça dakikalar içinde büyür, termik
+                    // sönünce hemen kaybolmaz, yavaşça dağılır. Yatayda genişler, dikeyde gücüne göre kabarır.
+                    float rate = vis > t.cloudAmount ? 1f / 70f : 1f / 200f;
+                    t.cloudAmount = Mathf.MoveTowards(t.cloudAmount, Mathf.Clamp01(vis * 1.15f), rate * Time.deltaTime);
+                    float wide = Mathf.Lerp(0.35f, 1f, Mathf.Sqrt(t.cloudAmount));
+                    float tall = Mathf.Lerp(0.20f, 1f, t.cloudAmount);
+                    t.cloud.localScale = new Vector3(wide, tall, wide);
+                    t.cloudWide = wide;
+                    t.cloudTall = tall;
+                    bool cshow = t.cloudAmount > 0.04f;
+                    if (t.cloud.gameObject.activeSelf != cshow) t.cloud.gameObject.SetActive(cshow);
+                }
+            }
+            for (int i = 0; i < _extraClouds.Count; i++)
+            {
+                Vector3 p = _extraClouds[i].position;
+                p.y = cloudBase + 40f * Mathf.Sin(i * 1.7f);
+                _extraClouds[i].position = p;
+            }
+            if (windChanged)
+            {
+                _lastWindDeg = AirModel.WindFromDeg;
+                _lastWindKmh = AirModel.WindKmh;
+                _lastBase = AirModel.CloudBase;
+            }
+
+            if (_vario != null)
+            {
+                if (_sim == null && ParagliderWing.Instance != null) _sim = ParagliderWing.Instance.GetComponent<FlightSim>();
+                bool on = AirModel.VarioSound && _sim != null && _sim.running;
+                _vario.active = on;
+                _vario.climb = on ? -_sim.SinkMs : 0f;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Vario sesi: tırmanırken kesik bip (tırmanma arttıkça daha tiz ve sık), sert çöküşte alçak sürekli ton.
+    /// Ses, ses iş parçacığında doğrudan üretilir (ses dosyası yoktur).
+    /// </summary>
+    public class VarioAudio : MonoBehaviour
+    {
+        public volatile float climb;
+        public volatile bool active;
+        double _phase, _beep;
+        float _amp;
+        int _rate = 48000;
+
+        void Awake()
+        {
+            _rate = AudioSettings.outputSampleRate;
+            if (_rate <= 0) _rate = 48000;
+        }
+
+        void OnAudioFilterRead(float[] data, int channels)
+        {
+            float c = climb;
+            bool on = active;
+            int frames = data.Length / channels;
+            for (int i = 0; i < frames; i++)
+            {
+                float target = 0f;
+                double freq = 0.0;
+                if (on && c > 0.15f)
+                {
+                    float cc = Mathf.Min(c, 8f);
+                    freq = 520.0 + 115.0 * cc;
+                    _beep += (1.9 + 1.05 * cc) / _rate;
+                    if (_beep >= 1.0) _beep -= 1.0;
+                    target = _beep < 0.5 ? 0.16f : 0f;
+                }
+                else if (on && c < -2.5f)
+                {
+                    freq = Mathf.Max(150f, 400f + 28f * (c + 2.5f));
+                    target = 0.10f;
+                }
+                // Tık sesini önlemek için genlik yumuşak değişir.
+                _amp += (target - _amp) * 0.004f;
+                if (_amp < 0.0005f && target == 0f) { _phase = 0.0; continue; }
+                _phase += freq / _rate;
+                if (_phase >= 1.0) _phase -= 1.0;
+                float s = Mathf.Sin((float)(_phase * 2.0 * System.Math.PI)) * _amp;
+                int o = i * channels;
+                for (int ch = 0; ch < channels; ch++) data[o + ch] += s;
+            }
+        }
+    }
+}
