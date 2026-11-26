@@ -275,6 +275,27 @@ namespace ParaglidingSim
             }
         }
 
+        /// <summary>
+        /// Geniş yapraklı ağaç tacı: tek top yerine üst üste binen üç-dört düzensiz kütle; gövdenin üstünde
+        /// yana doğru taşan, tepesi yuvarlak, doğal görünümlü bir taç verir.
+        /// </summary>
+        static void Crown(System.Collections.Generic.List<Vector3> v, System.Collections.Generic.List<int> t,
+            Vector3 basePos, float height, System.Random rng)
+        {
+            float r = height * 0.30f;
+            Vector3 c = basePos + Vector3.up * height * 0.66f;
+            Blob(v, t, c, r * 1.05f, r * 0.95f, r * 1.05f, 0.22f, rng);
+            int extra = 2 + rng.Next(2);
+            for (int i = 0; i < extra; i++)
+            {
+                float a = (float)rng.NextDouble() * Mathf.PI * 2f;
+                float d = r * Mathf.Lerp(0.45f, 0.8f, (float)rng.NextDouble());
+                float rr = r * Mathf.Lerp(0.55f, 0.8f, (float)rng.NextDouble());
+                Vector3 o = new Vector3(Mathf.Cos(a) * d, r * Mathf.Lerp(-0.25f, 0.45f, (float)rng.NextDouble()), Mathf.Sin(a) * d);
+                Blob(v, t, c + o, rr, rr * 0.85f, rr, 0.25f, rng);
+            }
+        }
+
         /// <summary>Koni (iğne yapraklı ağaç katı).</summary>
         static void Cone(System.Collections.Generic.List<Vector3> v, System.Collections.Generic.List<int> t,
             Vector3 basePos, float radius, float height)
@@ -347,6 +368,12 @@ namespace ParaglidingSim
             System.Random rng = new System.Random(77123);
             var wallV = new System.Collections.Generic.List<Vector3>(); var wallT = new System.Collections.Generic.List<int>();
             var wall2V = new System.Collections.Generic.List<Vector3>(); var wall2T = new System.Collections.Generic.List<int>();
+            var wall3V = new System.Collections.Generic.List<Vector3>(); var wall3T = new System.Collections.Generic.List<int>();
+            var wall4V = new System.Collections.Generic.List<Vector3>(); var wall4T = new System.Collections.Generic.List<int>();
+            var plinthV = new System.Collections.Generic.List<Vector3>(); var plinthT = new System.Collections.Generic.List<int>();
+            var doorV = new System.Collections.Generic.List<Vector3>(); var doorT = new System.Collections.Generic.List<int>();
+            var frameV = new System.Collections.Generic.List<Vector3>(); var frameT = new System.Collections.Generic.List<int>();
+            var leaf3V = new System.Collections.Generic.List<Vector3>(); var leaf3T = new System.Collections.Generic.List<int>();
             var roofV = new System.Collections.Generic.List<Vector3>(); var roofT = new System.Collections.Generic.List<int>();
             var roof2V = new System.Collections.Generic.List<Vector3>(); var roof2T = new System.Collections.Generic.List<int>();
             var greyV = new System.Collections.Generic.List<Vector3>(); var greyT = new System.Collections.Generic.List<int>();
@@ -426,8 +453,26 @@ namespace ParaglidingSim
                             int storeys = rng.NextDouble() < 0.38 ? 2 : 1;
                             float ht = 0.5f + 2.9f * storeys;
                             float hyaw = streetYaw[si] + 90f + (float)(rng.NextDouble() * 10.0 - 5.0);
-                            bool stone = rng.NextDouble() < 0.35;
-                            Box(stone ? wall2V : wallV, stone ? wall2T : wallT, pos, hw, ht, hd, hyaw);
+                            // Duvar: krem badana, taş, açık sarı ya da beyaz; altta koyu taş subasman.
+                            int wallKind = rng.Next(100);
+                            bool stone = wallKind >= 40 && wallKind < 62;
+                            var wv = wallKind < 40 ? wallV : wallKind < 62 ? wall2V : wallKind < 80 ? wall3V : wall4V;
+                            var wt = wallKind < 40 ? wallT : wallKind < 62 ? wall2T : wallKind < 80 ? wall3T : wall4T;
+                            Box(wv, wt, pos, hw, ht, hd, hyaw);
+                            Box(plinthV, plinthT, pos, hw + 0.07f, 0.5f + 0.55f, hd + 0.07f, hyaw);
+                            // Bazı evlerde yana eklenmiş alçak bir bölüm (kiler / garaj).
+                            if (rng.NextDouble() < 0.30)
+                            {
+                                Quaternion aq = Quaternion.Euler(0f, hyaw, 0f);
+                                Vector3 ap = pos + aq * Vector3.right * (hw + 1.9f) * (rng.Next(2) == 0 ? 1f : -1f);
+                                float ag = Height(ap.x, ap.z);
+                                if (Mathf.Abs(ag - (pos.y + 0.5f)) < 1.2f)
+                                {
+                                    ap.y = ag - 0.5f;
+                                    Box(wv, wt, ap, 2.0f, 2.9f, hd * 0.75f, hyaw);
+                                    Roof(greyV, greyT, ap + Vector3.up * 2.9f, 2.0f, 0.5f, hd * 0.75f, hyaw);
+                                }
+                            }
                             bool darkRoof = rng.NextDouble() < 0.40;
                             float rise = Mathf.Lerp(1.5f, 2.6f, (float)rng.NextDouble());
                             Roof(darkRoof ? roof2V : roofV, darkRoof ? roof2T : roofT, pos + Vector3.up * ht, hw, rise, hd, hyaw);
@@ -441,10 +486,43 @@ namespace ParaglidingSim
                                 {
                                     for (int wn = -1; wn <= 1; wn += 2)
                                     {
-                                        Vector3 wc = pos + hz * (f * (hd + 0.06f)) + hx * (wn * hw * 0.45f) + Vector3.up * wy;
-                                        Quad(darkV, darkT, wc - hx * 0.6f - Vector3.up * 0.6f, wc + hx * 0.6f - Vector3.up * 0.6f,
-                                            wc + hx * 0.6f + Vector3.up * 0.6f, wc - hx * 0.6f + Vector3.up * 0.6f);
+                                        // Pencere: açık renk çerçeve, içinde koyu cam; ortada kayıt.
+                                        Vector3 wc = pos + hz * (f * (hd + 0.05f)) + hx * (wn * hw * 0.45f) + Vector3.up * wy;
+                                        Quad(frameV, frameT, wc - hx * 0.62f - Vector3.up * 0.72f, wc + hx * 0.62f - Vector3.up * 0.72f,
+                                            wc + hx * 0.62f + Vector3.up * 0.72f, wc - hx * 0.62f + Vector3.up * 0.72f);
+                                        Vector3 gc = wc + hz * (f * 0.03f);
+                                        for (int pane = -1; pane <= 1; pane += 2)
+                                        {
+                                            Vector3 pc = gc + hx * (pane * 0.27f);
+                                            Quad(darkV, darkT, pc - hx * 0.22f - Vector3.up * 0.60f, pc + hx * 0.22f - Vector3.up * 0.60f,
+                                                pc + hx * 0.22f + Vector3.up * 0.60f, pc - hx * 0.22f + Vector3.up * 0.60f);
+                                        }
                                     }
+                                }
+                            }
+                            // Kapı: sokağa bakan cephede, çerçeveli ahşap kapı.
+                            {
+                                float front = side > 0 ? -1f : 1f;
+                                Vector3 dc = pos + hz * (front * (hd + 0.05f)) + Vector3.up * (0.5f + 1.05f);
+                                Quad(frameV, frameT, dc - hx * 0.62f - Vector3.up * 1.05f, dc + hx * 0.62f - Vector3.up * 1.05f,
+                                    dc + hx * 0.62f + Vector3.up * 1.12f, dc - hx * 0.62f + Vector3.up * 1.12f);
+                                Vector3 dd = dc + hz * (front * 0.03f);
+                                Quad(doorV, doorT, dd - hx * 0.48f - Vector3.up * 1.05f, dd + hx * 0.48f - Vector3.up * 1.05f,
+                                    dd + hx * 0.48f + Vector3.up * 1.0f, dd - hx * 0.48f + Vector3.up * 1.0f);
+                            }
+                            // Bahçe duvarı: evlerin bir kısmında parseli çeviren alçak taş duvar.
+                            if (rng.NextDouble() < 0.40)
+                            {
+                                float gw = hw + 3.5f + (float)rng.NextDouble() * 3f, gd = hd + 4f + (float)rng.NextDouble() * 4f;
+                                for (int e = 0; e < 4; e++)
+                                {
+                                    Vector3 off = e == 0 ? hz * gd : e == 1 ? -hz * gd : e == 2 ? hx * gw : -hx * gw;
+                                    Vector3 wp = pos + off;
+                                    float wg = Height(wp.x, wp.z);
+                                    if (Mathf.Abs(wg - (pos.y + 0.5f)) > 1.5f) continue;
+                                    wp.y = wg - 0.3f;
+                                    if (e < 2) Box(plinthV, plinthT, wp, gw, 1.15f, 0.14f, hyaw);
+                                    else Box(plinthV, plinthT, wp, 0.14f, 1.15f, gd, hyaw);
                                 }
                             }
                             // Baca
@@ -457,9 +535,8 @@ namespace ParaglidingSim
                                 tp.y = Height(tp.x, tp.z);
                                 float th = Mathf.Lerp(4f, 10f, (float)rng.NextDouble());
                                 Box(trunkV, trunkT, tp - Vector3.up * 0.3f, 0.22f, th * 0.45f, 0.22f, 0f);
-                                bool gardenLight = rng.NextDouble() < 0.5;
-                                Blob(gardenLight ? leaf2V : leafV, gardenLight ? leaf2T : leafT,
-                                    tp + Vector3.up * th * 0.68f, th * 0.36f, th * 0.38f, th * 0.36f, 0.18f, rng);
+                                int gk = rng.Next(3);
+                                Crown(gk == 0 ? leafV : gk == 1 ? leaf2V : leaf3V, gk == 0 ? leafT : gk == 1 ? leaf2T : leaf3T, tp, th, rng);
                             }
                         }
                     }
@@ -553,9 +630,8 @@ namespace ParaglidingSim
                 }
                 else
                 {
-                    bool lightLeaf = rng.NextDouble() < 0.45;
-                    Blob(lightLeaf ? leaf2V : leafV, lightLeaf ? leaf2T : leafT, tp + Vector3.up * th * 0.68f,
-                        th * 0.34f, th * 0.36f, th * 0.34f, 0.20f, rng);
+                    int lk = rng.Next(3);
+                    Crown(lk == 0 ? leafV : lk == 1 ? leaf2V : leaf3V, lk == 0 ? leafT : lk == 1 ? leaf2T : leaf3T, tp, th, rng);
                 }
                 treeCount++;
             }
@@ -598,6 +674,11 @@ namespace ParaglidingSim
             GameObject root = new GameObject("Settlements");
             Emit("Walls", wallV, wallT, new Color(0.92f, 0.88f, 0.80f), root.transform);
             Emit("WallsStone", wall2V, wall2T, new Color(0.72f, 0.66f, 0.56f), root.transform);
+            Emit("WallsYellow", wall3V, wall3T, new Color(0.93f, 0.84f, 0.60f), root.transform);
+            Emit("WallsWhite", wall4V, wall4T, new Color(0.96f, 0.96f, 0.94f), root.transform);
+            Emit("Plinth", plinthV, plinthT, new Color(0.50f, 0.47f, 0.43f), root.transform);
+            Emit("Doors", doorV, doorT, new Color(0.36f, 0.22f, 0.12f), root.transform);
+            Emit("Frames", frameV, frameT, new Color(0.93f, 0.92f, 0.88f), root.transform);
             Emit("Roofs", roofV, roofT, new Color(0.70f, 0.30f, 0.18f), root.transform);
             Emit("RoofsDark", roof2V, roof2T, new Color(0.46f, 0.22f, 0.16f), root.transform);
             Emit("Grey", greyV, greyT, new Color(0.55f, 0.56f, 0.58f), root.transform);
@@ -609,6 +690,7 @@ namespace ParaglidingSim
             Emit("Trunks", trunkV, trunkT, new Color(0.32f, 0.23f, 0.16f), root.transform);
             Emit("Leaves", leafV, leafT, new Color(0.20f, 0.38f, 0.14f), root.transform);
             Emit("LeavesLight", leaf2V, leaf2T, new Color(0.36f, 0.50f, 0.18f), root.transform);
+            Emit("LeavesOlive", leaf3V, leaf3T, new Color(0.30f, 0.40f, 0.20f), root.transform);
             Emit("Pines", pineV, pineT, new Color(0.11f, 0.26f, 0.15f), root.transform);
             Emit("Rocks", rockV, rockT, new Color(0.58f, 0.55f, 0.50f), root.transform);
             Emit("RocksDark", rock2V, rock2T, new Color(0.42f, 0.39f, 0.36f), root.transform);
@@ -665,7 +747,11 @@ namespace ParaglidingSim
             else mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
             // Uzakta ufuk pusuna solan arazi gölgelendiricisi (varsa).
             Shader hazeShader = HazeShader();
-            if (hazeShader != null) mat = new Material(hazeShader);
+            if (hazeShader != null)
+            {
+                mat = new Material(hazeShader);
+                if (mat.HasProperty("_Detail")) mat.SetFloat("_Detail", 1f);
+            }
             Texture2D tex = BuildTexture();
             if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
             if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);

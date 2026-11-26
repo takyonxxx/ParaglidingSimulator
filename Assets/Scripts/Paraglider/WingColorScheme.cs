@@ -84,7 +84,7 @@ namespace ParaglidingSim
 
         public static OzoneColour GetHelmet(string code) { return Find(Helmet, code, "R"); }
 
-        /// <summary>Yedek paraşüt renkleri (genel seçenekler; varsayılan sarı).</summary>
+        /// <summary>Yedek paraşüt renkleri (genel seçenekler; varsayılan turuncu).</summary>
         public static readonly OzoneColour[] Reserve =
         {
             new OzoneColour("Y", "Sarı", 238, 204, 40),
@@ -95,7 +95,7 @@ namespace ParaglidingSim
             new OzoneColour("G", "Yeşil", 70, 170, 80),
         };
 
-        public const string DefaultReserve = "Y";
+        public const string DefaultReserve = "O";
         public static OzoneColour GetReserve(string code) { return Find(Reserve, code, DefaultReserve); }
 
         public static OzoneColour GetZone1(string code) { return Find(Zone1, code, StandardZone1); }

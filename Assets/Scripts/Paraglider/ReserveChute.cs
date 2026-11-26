@@ -193,10 +193,11 @@ namespace ParaglidingSim
             float throwK = Mathf.Clamp01(_sim.ReserveTime / 0.6f);
             // Fırlatma: paket yana ve geriye uzar; açıldıkça pilotun üstüne döner ve dolar.
             float lean = Mathf.Lerp(78f, 0f, Mathf.SmoothStep(0f, 1f, open));
-            float sway = open > 0.98f ? 4f * Mathf.Sin(_sim.ReserveTime * 1.7f) * Mathf.Exp(-(_sim.ReserveTime - 2.2f) / 9f) : 0f;
+            // Pilot bir yana sallanırken kubbe öbür yana eğilir (ikisi ortak ağırlık merkezi çevresinde döner).
+            Vector2 swing = _sim.ReserveSwing * open;
             // Kanat nesnesi yatmışsa yedek yine düşeyde dursun: ebeveynin yatışını geri al.
             Quaternion upright = Quaternion.Inverse(transform.parent.rotation) * Quaternion.Euler(0f, transform.parent.eulerAngles.y, 0f);
-            transform.localRotation = upright * Quaternion.Euler(-18f * (1f - open), 0f, -lean + sway);
+            transform.localRotation = upright * Quaternion.Euler(-18f * (1f - open) + 0.55f * swing.y, 0f, -lean - 0.55f * swing.x);
             float length = Mathf.Lerp(0.15f, 1f, throwK);
             float spread = Mathf.Lerp(0.10f, 1f, Mathf.SmoothStep(0f, 1f, open));
             // Dolarken kubbe bir an fazla açılıp geri gelir (nefes alma).

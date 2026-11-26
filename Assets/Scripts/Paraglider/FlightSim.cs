@@ -117,6 +117,11 @@ namespace ParaglidingSim
         /// <summary>Son iniş yedekle mi yapıldı.</summary>
         public bool LandedUnderReserve { get; private set; }
         float _reserveSink, _reserveTurn, _mainKilled, _killSide;
+        Vector2 _swing, _swingV;
+        Vector3 _resWind;
+        bool _resWindInit;
+        /// <summary>Yedek altındaki sarkaç salınımı (derece): x = sağ-sol, y = ön-arka.</summary>
+        public Vector2 ReserveSwing { get; private set; }
         /// <summary>Ana kanat karabinalardan bırakıldı mı (yalnızca yedek açıkken mümkündür).</summary>
         public bool MainReleased { get; private set; }
 
@@ -150,6 +155,10 @@ namespace ParaglidingSim
             _reserveTurn = 0f;
             _mainKilled = 0f;
             _killSide = 0f;
+            _swing = Vector2.zero;
+            _swingV = new Vector2(Random.Range(-6f, 6f), Random.Range(-6f, 6f));   // açılış şoku bir salınım başlatır
+            _resWindInit = false;
+            ReserveSwing = Vector2.zero;
             MainWingFlying = 0f;
             CancelAuto();
             if (_man != null) _man.Recover();
@@ -224,11 +233,13 @@ namespace ParaglidingSim
             // Açılış şoku: düşüş dengeli hıza, ileri hız sıfıra iner; dönüş ve yatış söner.
             // Ana kanat uçuyorsa düşüş belirgin biçimde artar ve kanat sistemi ileri çeker.
             float steady = Mathf.Lerp(ReserveSinkMs, 8.2f, flying) * load;
+            // Salınan kubbe havayı döker: salınım büyüdükçe düşüş artar.
+            steady *= 1f + 0.25f * Mathf.Pow(Mathf.Clamp01(_swing.magnitude / 25f), 2f);
             float targetSink = Mathf.Lerp(Mathf.Max(_reserveSink, 3f), steady, open);
             _reserveSink = Mathf.MoveTowards(_reserveSink, targetSink, (4f + 26f * open) * dt);
             _speed = Mathf.MoveTowards(_speed, 4.5f * flying, (1.5f + 9f * open) * dt);
-            float amp = Mathf.Lerp(7f * Mathf.Exp(-Mathf.Max(0f, ReserveTime - 2f) / 7f), 24f, flying);
-            float swing = amp * Mathf.Sin(ReserveTime * Mathf.Lerp(1.9f, 2.6f, flying)) * open;
+            // Yatış: yedek altındaki sarkaç salınımı (aşağıda hesaplanır) + uçan ana kanadın sallaması.
+            float swing = _swing.x + 16f * flying * Mathf.Sin(ReserveTime * 2.6f) * open;
             _bank = Mathf.MoveTowards(_bank, swing, (25f + 90f * open) * dt);
             _bankV = 0f;
             // Uçan ana kanat fren farkına göre sistemi döndürür; sönünce dönüş durur.
@@ -238,7 +249,28 @@ namespace ParaglidingSim
             Vector3 canopyPos = transform.position + Vector3.up * 6f;
             AirSample air = AirModel.Sample(canopyPos);
             float heading = transform.eulerAngles.y + _reserveTurn * dt;
-            transform.rotation = Quaternion.Euler(0f, heading, -_bank);
+
+            // Sarkaç salınımı: pilot kubbenin altında iki eksende (sağ-sol, ön-arka) sallanır. Kare yedek
+            // az sönümlüdür; salınımı rüzgâr darbeleri ve türbülans besler. Sakin havada birkaç derece,
+            // darbeli rüzgârda ya da türbülansta 15-25 dereceye çıkar ve yönü sürekli değişir.
+            if (!_resWindInit) { _resWind = air.wind; _resWindInit = true; }
+            _resWind = Vector3.Lerp(_resWind, air.wind, 1f - Mathf.Exp(-dt / 2.5f));
+            Vector3 gust = air.wind - _resWind;
+            Quaternion yawOnly = Quaternion.Euler(0f, heading, 0f);
+            float gustSide = Vector3.Dot(gust, yawOnly * Vector3.right), gustFore = Vector3.Dot(gust, yawOnly * Vector3.forward);
+            float tNow = Time.time;
+            float windK = Mathf.Clamp01(AirModel.WindKmh / 25f);
+            float drive = 3.0f + 12f * air.turbulence + 7f * AirModel.Gustiness * windK;      // derece/s²
+            float nSide = 2f * Mathf.PerlinNoise(tNow * 0.55f, 61.3f) - 1f, nFore = 2f * Mathf.PerlinNoise(tNow * 0.48f, 13.7f) - 1f;
+            const float swingOmega = 1.65f, swingZeta = 0.06f;                                // periyot ≈ 3.8 s
+            Vector2 swingAcc = new Vector2(
+                -swingOmega * swingOmega * _swing.x - 2f * swingZeta * swingOmega * _swingV.x + 6f * gustSide + 2.6f * drive * nSide,
+                -swingOmega * swingOmega * _swing.y - 2f * swingZeta * swingOmega * _swingV.y + 6f * gustFore + 2.6f * drive * nFore);
+            _swingV += swingAcc * (open * dt);
+            _swing += _swingV * dt;
+            if (_swing.magnitude > 30f) { _swing = _swing.normalized * 30f; _swingV *= 0.5f; }
+            ReserveSwing = _swing;
+            transform.rotation = Quaternion.Euler(_swing.y, heading, -_bank);
             Vector3 fwd = Quaternion.Euler(0f, heading, 0f) * Vector3.forward;
             Vector3 pos = transform.position + fwd * (_speed * dt) + air.wind * dt;
             // Yedeğin düşüş hızı havaya göredir; yere göre düşüş, havanın düşey hareketiyle birlikte hesaplanır:

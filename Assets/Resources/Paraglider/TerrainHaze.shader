@@ -7,6 +7,7 @@ Shader "ParaglidingSim/TerrainHaze"
         _MainTex ("Doku", 2D) = "white" {}
         _Color ("Renk", Color) = (1, 1, 1, 1)
         _HazeDistance ("Pus mesafesi (m)", Float) = 16000
+        _Detail ("Yakın ayrıntı (0-1)", Range(0, 1)) = 0
     }
     SubShader
     {
@@ -24,6 +25,19 @@ Shader "ParaglidingSim/TerrainHaze"
             float4 _MainTex_ST;
             fixed4 _Color;
             float _HazeDistance;
+            float _Detail;
+
+            // Arazi dokusu yakından bulanık kalır (pikseli ~12 m); yakında bu gürültü ot ve toprak
+            // dokusu izlenimi verir.
+            float hash21(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+            float vnoise(float2 p)
+            {
+                float2 i = floor(p);
+                float2 f = frac(p);
+                f = f * f * (3.0 - 2.0 * f);
+                return lerp(lerp(hash21(i), hash21(i + float2(1, 0)), f.x),
+                            lerp(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), f.x), f.y);
+            }
             float4 _PgSunDir;
             float4 _PgHaze;
             float _PgSunLight;
@@ -54,8 +68,17 @@ Shader "ParaglidingSim/TerrainHaze"
                 fixed3 albedo = tex2D(_MainTex, i.uv).rgb * _Color.rgb;
                 // Gölgede kalan yüz gökyüzünden mavimsi ışık alır.
                 float3 light = float3(0.50, 0.54, 0.62) + float3(1.00, 0.96, 0.88) * (0.72 * ndl * _PgSunLight);
-                float3 c = albedo * light;
                 float dist = distance(_WorldSpaceCameraPos, i.wp);
+                if (_Detail > 0.001)
+                {
+                    float d = 0.45 * vnoise(i.wp.xz * 0.11) + 0.33 * vnoise(i.wp.xz * 0.70) + 0.22 * vnoise(i.wp.xz * 3.3);
+                    float nearK = saturate(1.0 - dist / 1800.0) * _Detail;
+                    albedo *= lerp(1.0, 0.72 + 0.56 * d, nearK);
+                    // İnce ayrıntı yalnızca çok yakında: ot lekeleri.
+                    float fine = vnoise(i.wp.xz * 9.0);
+                    albedo *= lerp(1.0, 0.88 + 0.24 * fine, saturate(1.0 - dist / 250.0) * _Detail);
+                }
+                float3 c = albedo * light;
                 float haze = 1.0 - exp(-dist / max(_HazeDistance, 1.0));
                 c = lerp(c, _PgHaze.rgb, saturate(haze * 0.80));
                 return fixed4(c, 1);
