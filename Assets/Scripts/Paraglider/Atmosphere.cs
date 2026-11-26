@@ -929,7 +929,10 @@ namespace ParaglidingSim
                 if (_sim == null && ParagliderWing.Instance != null) _sim = ParagliderWing.Instance.GetComponent<FlightSim>();
                 bool on = AirModel.VarioSound && _sim != null && _sim.running;
                 _vario.active = on;
-                _vario.climb = on ? -_sim.SinkMs : 0f;
+                // Yedek altında sürekli çöküş tonu çalmaz (düşüş zaten bekleniyor); tırmanma bipi kalır.
+                float climbNow = on ? -_sim.SinkMs : 0f;
+                if (on && _sim.ReserveDeployed) climbNow = Mathf.Max(climbNow, -2f);
+                _vario.climb = climbNow;
             }
         }
     }

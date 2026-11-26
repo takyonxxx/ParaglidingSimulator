@@ -215,7 +215,7 @@ namespace ParaglidingSim
         /// <summary>Kontrolleri anlatan yardım penceresi (F1 ya da "Yardım" düğmesi).</summary>
         void DrawHelp(float screenW, float screenH)
         {
-            const float w = 760f, h = 500f;
+            const float w = 760f, h = 520f;
             Rect box = new Rect((screenW - w) * 0.5f, (screenH - h) * 0.5f, w, h);
             GUI.Box(box, GUIContent.none, _box);
             GUILayout.BeginArea(new Rect(box.x + 16f, box.y + 12f, w - 32f, h - 24f));
@@ -243,7 +243,7 @@ namespace ParaglidingSim
             HelpRow("Y", L.T("önden kapanma"));
             HelpRow(L.T("RB"), L.T("stola gir"));
             HelpRow("A", L.T("düzelt"));
-            HelpRow("L3 + R3", L.T("yedek paraşütü at"));
+            HelpRow("L3 + R3", L.T("yedek at; açıldıktan sonra: ana kanadı bırak"));
             GUILayout.EndVertical();
 
             GUILayout.Space(20f);
@@ -258,6 +258,7 @@ namespace ParaglidingSim
             HelpRow(L.T("Boşluk"), L.T("simülatörü başlat / durdur"));
             HelpRow("R", L.T("başlangıç yüksekliğine dön"));
             HelpRow("T", L.T("yedek paraşütü at"));
+            HelpRow("G", L.T("ana kanadı bırak (yedek açıkken)"));
             HelpRow(L.T("Sanal çubuk"), L.T("fareyle tut, aşağı çek = fren"));
             HelpRow(L.T("Sağ tıkla bırak"), L.T("çubuğu olduğu yerde sabitle"));
             GUILayout.Space(6f);
@@ -348,8 +349,13 @@ namespace ParaglidingSim
             {
                 if (_sim.ReserveDeployed)
                 {
-                    status = _sim.ReserveOpen < 0.98f ? L.T("YEDEK AÇILIYOR") : L.T("YEDEK PARAŞÜTTE") + "   " + _sim.SinkMs.ToString("F1") + " m/s";
-                    sc = new Color(1f, 0.80f, 0.30f);
+                    bool fighting = !_sim.MainReleased && _sim.MainWingFlying > 0.35f;
+                    status = _sim.ReserveOpen < 0.98f ? L.T("YEDEK AÇILIYOR")
+                        : fighting ? L.T("ANA KANAT UÇUYOR  -  frenle söndür")
+                        : L.T("YEDEK PARAŞÜTTE") + "   " + _sim.SinkMs.ToString("F1") + " m/s"
+                          + (_sim.AirLiftMs > 0.5f ? "   (" + L.T("kaldırıcı") + " +" + _sim.AirLiftMs.ToString("F1") + ")"
+                             : _sim.AirLiftMs < -0.5f ? "   (" + L.T("bastırıcı") + " " + _sim.AirLiftMs.ToString("F1") + ")" : "");
+                    sc = fighting ? warn : new Color(1f, 0.80f, 0.30f);
                 }
                 else if (_sim.Stalled) status = _sim.Backfly > 0.5f ? L.T("GERİ UÇUŞ (BACKFLY)") : L.T("STOL");
                 else if (_sim.Spinning) status = L.T("SPİN");
@@ -789,8 +795,14 @@ namespace ParaglidingSim
                 GUI.enabled = _sim.running && !_sim.ReserveDeployed;
                 if (GUILayout.Button(_sim.ReserveDeployed ? L.T("Yedek atıldı") : L.T("YEDEK AT"), GUILayout.Height(28f)))
                     _sim.DeployReserve();
+                // Ana kanadı bırak: yalnızca yedek açıldıktan sonra.
+                GUI.enabled = _sim.running && _sim.ReserveDeployed && _sim.ReserveOpen >= 0.9f && !_sim.MainReleased;
+                GUI.backgroundColor = _sim.MainReleased ? new Color(0.6f, 0.6f, 0.6f) : new Color(1f, 0.62f, 0.25f);
+                if (GUILayout.Button(_sim.MainReleased ? L.T("Ana kanat bırakıldı") : L.T("ANA KANADI AT"), GUILayout.Height(24f)))
+                    _sim.ReleaseMain();
                 GUI.enabled = true;
                 GUI.backgroundColor = resBg;
+                if (!_sim.ReserveDeployed) GUILayout.Label(L.T("Ana kanat yalnızca yedek açıldıktan sonra bırakılabilir."), _small);
 
                 GUILayout.Space(6f);
                 GUILayout.Label(L.T("Hazır hareketler (sim yapar)"), _head);

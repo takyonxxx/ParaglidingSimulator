@@ -101,8 +101,11 @@ namespace ParaglidingSim
 
         // ------------------------------------------------------------------ yedek paraşüt
 
-        /// <summary>Kare yedeğin, azami yükte (115 kg) dengeli düşüş hızı (m/s). Tipik değer; ölçüm değildir.</summary>
-        public const float ReserveSinkMs = 5.2f;
+        /// <summary>
+        /// Kare yedeğin, azami yükte (115 kg) dengeli düşüş hızı (m/s). Modern kare yedekler için anılan
+        /// 4.6-4.9 m/s aralığının ortası (EN 12491 sınırı 5.5 m/s); belirli bir modelin ölçümü değildir.
+        /// </summary>
+        public const float ReserveSinkMs = 4.8f;
         /// <summary>Atıştan hatların gerilmesine kadar geçen süre ve dolma süresi (s).</summary>
         public const float ReserveThrowS = 0.6f, ReserveInflateS = 1.6f;
 
@@ -112,7 +115,24 @@ namespace ParaglidingSim
         public float ReserveOpen { get; private set; }
         /// <summary>Son iniş yedekle mi yapıldı.</summary>
         public bool LandedUnderReserve { get; private set; }
-        float _reserveSink, _reserveTurn;
+        float _reserveSink, _reserveTurn, _mainKilled, _killSide;
+        /// <summary>Ana kanat karabinalardan bırakıldı mı (yalnızca yedek açıkken mümkündür).</summary>
+        public bool MainReleased { get; private set; }
+
+        /// <summary>
+        /// Ana kanadı bırakır (hızlı açılır karabinalarla). Yalnızca yedek açıldıktan sonra yapılabilir;
+        /// yedek olmadan kanadı bırakmak serbest düşüş demektir ve simde izin verilmez.
+        /// </summary>
+        public void ReleaseMain()
+        {
+            if (!ReserveDeployed || MainReleased || ReserveOpen < 0.9f) return;
+            MainReleased = true;
+            _wing.ReleaseMain();
+            _wing.leftBrake = 0f;
+            _wing.rightBrake = 0f;
+        }
+        /// <summary>0..1: yedek altındayken ana kanadın hâlâ uçma (yedeğe karşı çekme) oranı.</summary>
+        public float MainWingFlying { get; private set; }
         ReserveChute _reserveChute;
 
         /// <summary>
@@ -127,6 +147,9 @@ namespace ParaglidingSim
             ReserveOpen = 0f;
             _reserveSink = SinkMs;
             _reserveTurn = 0f;
+            _mainKilled = 0f;
+            _killSide = 0f;
+            MainWingFlying = 0f;
             CancelAuto();
             if (_man != null) _man.Recover();
             if (_reserveChute == null) _reserveChute = ReserveChute.Create(this);
@@ -139,13 +162,20 @@ namespace ParaglidingSim
             ReserveTime = 0f;
             ReserveOpen = 0f;
             LandedUnderReserve = false;
+            MainReleased = false;
+            if (_wing != null) _wing.mainReleased = false;
+            if (_man != null)
+            {
+                _man.manualCollapseLeft = 0f;
+                _man.manualCollapseRight = 0f;
+            }
         }
 
         /// <summary>
         /// Yedek altında hareket. Evreler: fırlatma (hatlar gerilene kadar kanat olduğu gibi düşer), dolma
-        /// (açılış şoku: düşüş ve ileri hız hızla azalır, dönüş durur) ve dengeli iniş (düşüş ≈ 5 m/s,
-        /// yatayda yalnızca rüzgârla sürüklenme; kare yedek yönlendirilemez). Ana kanat frenlerle toplanmış
-        /// (stolda) kabul edilir; ana kanat ile yedeğin birbirine karşı uçması (downplane) modellenmez.
+        /// (açılış şoku: düşüş ve ileri hız hızla azalır) ve iniş. Kare yedek yönlendirilemez; yatayda
+        /// rüzgârla sürüklenir. Frenler pilotta kalır: ana kanat etkisiz hale getirilmezse yedeğe karşı
+        /// çeker (basitleştirilmiş downplane: artan düşüş, sallanma, dönme); söndürülünce düşüş ≈ 5 m/s olur.
         /// </summary>
         void ReserveStep(float dt)
         {
@@ -154,30 +184,55 @@ namespace ParaglidingSim
             float load = Mathf.Sqrt(Mathf.Max(40f, _wing.flightWeightKg) / 115f);
             float open = ReserveOpen;
 
-            // Ana kanat: pilot frenleri toplar, kanat söner ve arkada sürüklenir.
-            float pull = Mathf.Clamp01(ReserveTime / 1.2f);
-            _wing.leftBrake = Mathf.MoveTowards(_wing.leftBrake, pull, 3f * dt);
-            _wing.rightBrake = Mathf.MoveTowards(_wing.rightBrake, pull, 3f * dt);
-            _wing.speedBar = Mathf.MoveTowards(_wing.speedBar, 0f, 2f * dt);
-            _wing.extraWeightShift = Mathf.MoveTowards(_wing.extraWeightShift, 0f, 2f * dt);
+            // Ana kanat pilotun elindedir: frenler çalışmaya devam eder. Yedek açıldıktan sonra ana kanat hâlâ
+            // uçuyorsa yedekle birbirine karşı çeker (downplane eğilimi): düşüş artar, sistem sallanır ve
+            // döner. Pilot ana kanadı etkisiz hale getirmelidir: tek freni dibe çekmek (o yarı kopar, kanat
+            // söner) ya da iki freni birden derin çekmek yeter. Etkisizleşen kanat sönüp arkada sürüklenir.
+            float lb = Mathf.Clamp01(_wing.leftBrake), rb = Mathf.Clamp01(_wing.rightBrake);
+            float kill = Mathf.Max(Mathf.InverseLerp(0.55f, 0.90f, Mathf.Max(lb, rb)), Mathf.InverseLerp(0.40f, 0.70f, Mathf.Min(lb, rb)));
+            // Ana kanat bırakıldıysa artık yedeğe karşı çeken bir şey yoktur; yük de kanadın ağırlığı kadar azalır.
+            if (MainReleased)
+            {
+                kill = 1f;
+                _mainKilled = 1f;
+                load = Mathf.Sqrt(Mathf.Max(40f, _wing.flightWeightKg - _wing.Properties.gliderWeightKg) / 115f);
+            }
+            _mainKilled = Mathf.MoveTowards(_mainKilled, kill, (kill > _mainKilled ? 1.6f : 0.9f) * dt);
+            float flying = (1f - _mainKilled) * open;          // ana kanadın yedeğe karşı çekme oranı
+            MainWingFlying = flying;
             _stalled = false; _spinning = false; _stallTimer = 0f; _spinTimer = 0f;
-            _stall = Mathf.MoveTowards(_stall, 1f, 1.5f * dt);
+            _stall = Mathf.MoveTowards(_stall, _mainKilled, 1.5f * dt);
             _spin = Mathf.MoveTowards(_spin, 0f, 2f * dt);
             _spiral = Mathf.MoveTowards(_spiral, 0f, (0.4f + 1.6f * open) * dt);
             if (_man != null)
             {
-                _man.manualStall = Mathf.Max(_stall, open);
-                _man.manualPitch = -22f * _stall - 14f * open;
+                // Nasıl söndürüldüğü görünüşü belirler. Tek fren: yalnızca o yarı kopar, kanat o uçtan
+                // başlayarak söner ve akımda ip gibi uzayıp sarkar (öbür yarı da yük taşıyamaz, peşinden
+                // gelir). İki fren: kanat simetrik stolda, at nalı biçiminde durur.
+                float killOne = Mathf.InverseLerp(0.55f, 0.90f, Mathf.Max(lb, rb));
+                float killBoth = Mathf.InverseLerp(0.40f, 0.70f, Mathf.Min(lb, rb));
+                float sideTarget = killOne > killBoth + 0.05f && Mathf.Abs(rb - lb) > 0.25f ? (rb > lb ? 1f : -1f) : 0f;
+                _killSide = Mathf.MoveTowards(_killSide, sideTarget, 2.2f * dt);
+                float rope = 0.94f * _mainKilled * Mathf.Abs(_killSide);
+                _man.manualCollapseRight = _killSide > 0f ? rope : 0f;
+                _man.manualCollapseLeft = _killSide < 0f ? rope : 0f;
+                _man.manualStall = Mathf.Max(_mainKilled * (1f - Mathf.Abs(_killSide)), 0.12f * open * (1f - Mathf.Abs(_killSide)));
+                _man.manualPitch = Mathf.Lerp(-30f, 32f, flying) * Mathf.Max(open, _mainKilled);
             }
 
             // Açılış şoku: düşüş dengeli hıza, ileri hız sıfıra iner; dönüş ve yatış söner.
-            float targetSink = Mathf.Lerp(Mathf.Max(_reserveSink, 3f), ReserveSinkMs * load, open);
+            // Ana kanat uçuyorsa düşüş belirgin biçimde artar ve kanat sistemi ileri çeker.
+            float steady = Mathf.Lerp(ReserveSinkMs, 8.2f, flying) * load;
+            float targetSink = Mathf.Lerp(Mathf.Max(_reserveSink, 3f), steady, open);
             _reserveSink = Mathf.MoveTowards(_reserveSink, targetSink, (4f + 26f * open) * dt);
-            _speed = Mathf.MoveTowards(_speed, 0f, (1.5f + 9f * open) * dt);
-            float swing = 7f * Mathf.Sin(ReserveTime * 1.9f) * Mathf.Exp(-Mathf.Max(0f, ReserveTime - 2f) / 7f) * open;
+            _speed = Mathf.MoveTowards(_speed, 4.5f * flying, (1.5f + 9f * open) * dt);
+            float amp = Mathf.Lerp(7f * Mathf.Exp(-Mathf.Max(0f, ReserveTime - 2f) / 7f), 24f, flying);
+            float swing = amp * Mathf.Sin(ReserveTime * Mathf.Lerp(1.9f, 2.6f, flying)) * open;
             _bank = Mathf.MoveTowards(_bank, swing, (25f + 90f * open) * dt);
             _bankV = 0f;
-            _reserveTurn = Mathf.Lerp(_reserveTurn, 0f, 1f - Mathf.Exp(-dt / Mathf.Lerp(2.5f, 0.6f, open)));
+            // Uçan ana kanat fren farkına göre sistemi döndürür; sönünce dönüş durur.
+            float turnTarget = flying * (38f * (rb - lb) + 22f * Mathf.Sin(ReserveTime * 0.7f));
+            _reserveTurn = Mathf.Lerp(_reserveTurn, turnTarget, 1f - Mathf.Exp(-dt / Mathf.Lerp(2.5f, 0.6f, open)));
 
             Vector3 canopyPos = transform.position + Vector3.up * 6f;
             AirSample air = AirModel.Sample(canopyPos);
@@ -185,8 +240,13 @@ namespace ParaglidingSim
             transform.rotation = Quaternion.Euler(0f, heading, -_bank);
             Vector3 fwd = Quaternion.Euler(0f, heading, 0f) * Vector3.forward;
             Vector3 pos = transform.position + fwd * (_speed * dt) + air.wind * dt;
-            // Yuvarlak / kare kubbe yükselen havadan kanat kadar yararlanmaz.
-            float vertical = _reserveSink - 0.6f * air.lift;
+            // Yedeğin düşüş hızı havaya göredir; yere göre düşüş, havanın düşey hareketiyle birlikte hesaplanır:
+            // bastırıcıda (çöken hava: termik çevresi, lee) daha hızlı iner, kaldırıcıda (termik, yamaç
+            // yükselmesi) yavaşlar; kaldırıcı düşüş hızından güçlüyse yedekle bile yükselir. Türbülans
+            // düşeyde sarsar.
+            float gustUp = (2f * Mathf.PerlinNoise(Time.time * 1.1f, 17.9f) - 1f) + 0.5f * (2f * Mathf.PerlinNoise(Time.time * 3.7f, 41.3f) - 1f);
+            float airVertical = air.lift + 1.5f * air.turbulence * gustUp;
+            float vertical = _reserveSink - airVertical;
             pos.y -= vertical * dt;
 
             float ground = SimEnvironment.Height(pos.x, pos.z) + GroundContactM;
@@ -202,6 +262,7 @@ namespace ParaglidingSim
                 Landed = true;
                 LandedUnderReserve = true;
                 LandingSinkMs = Mathf.Max(0f, vertical);
+                DustPuff.Spawn(new Vector3(pos.x, ground - GroundContactM, pos.z), Mathf.Clamp(LandingSinkMs / 5f, 0.5f, 1.2f));
                 LandingSpeedKmh = GroundSpeedKmh;
                 _bank = 0f;
                 transform.rotation = Quaternion.Euler(0f, heading, 0f);
@@ -446,6 +507,8 @@ namespace ParaglidingSim
                 _man.forceStallRequest = false;
                 _man.manualStall = 0f;
                 _man.manualPitch = 0f;
+                _man.manualCollapseLeft = 0f;
+                _man.manualCollapseRight = 0f;
             }
         }
 
@@ -844,6 +907,9 @@ namespace ParaglidingSim
                 transform.position = pos;
                 Landed = true;
                 LandingSinkMs = Mathf.Max(0f, sink - airLift + (_man != null ? _man.SinkRate : 0f));
+                // Sert inişte toz kalkar; yumuşak inişte neredeyse hiç.
+                if (LandingSinkMs > 1.5f)
+                    DustPuff.Spawn(new Vector3(pos.x, ground - GroundContactM, pos.z), Mathf.Clamp(LandingSinkMs / 6f, 0.25f, 1.3f));
                 LandingSpeedKmh = Mathf.Abs(_speed) * 3.6f;
                 _bank = 0f;
                 _bankV = 0f;
@@ -912,6 +978,7 @@ namespace ParaglidingSim
                     if (kb.qKey.isPressed) _wing.speedBar = Mathf.Clamp01(_wing.speedBar - kbBar * dt);
                     if (kb.rKey.wasPressedThisFrame && _man != null) { _man.ResetHeight(); Landed = false; RepackReserve(); }
                     if (kb.tKey.wasPressedThisFrame) DeployReserve();
+                    if (kb.gKey.wasPressedThisFrame) ReleaseMain();
                 }
                 ls = Vector2.ClampMagnitude(ls, 1f);
                 rs = Vector2.ClampMagnitude(rs, 1f);
@@ -931,7 +998,7 @@ namespace ParaglidingSim
             // (Otomatik kurtarma kendi ağırlığını verirken karışmaz.)
             // Hazır hareket sürerken frenleri sim yönetir; çubuk belirgin biçimde çekilirse pilot devralır.
             if (Auto != AutoManeuver.None && (ly > 0.35f || ry > 0.35f)) CancelAuto();
-            bool autoCtl = Auto != AutoManeuver.None || ReserveDeployed;   // yedek altında frenleri sim toplar
+            bool autoCtl = Auto != AutoManeuver.None;
             bool autoManeuver = _man != null && _man.Current != ManeuverKind.None && !_man.pilotControlled;
             if (!autoManeuver && !autoCtl)
             {
@@ -1006,7 +1073,11 @@ namespace ParaglidingSim
             // Yedek: iki çubuğa birden basılır (L3 + R3); tek çubuk basışı yanlışlıkla atmasın.
             if ((pad.leftStickButton.wasPressedThisFrame && pad.rightStickButton.isPressed)
                 || (pad.rightStickButton.wasPressedThisFrame && pad.leftStickButton.isPressed))
-                DeployReserve();
+                {
+                    // İlk basış yedeği atar; yedek açıldıktan sonraki basış ana kanadı bırakır.
+                    if (!ReserveDeployed) DeployReserve();
+                    else ReleaseMain();
+                }
 
             // Kamera: yön tuşları sol/sağ = çevir, LT/RT = uzaklaş/yakınlaş.
             OrbitCamera cam = Camera.main != null ? Camera.main.GetComponent<OrbitCamera>() : null;

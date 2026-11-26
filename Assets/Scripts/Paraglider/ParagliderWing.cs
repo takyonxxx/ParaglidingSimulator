@@ -45,6 +45,11 @@ namespace ParaglidingSim
         [System.NonSerialized] public CanopyState canopyState = CanopyState.Normal;
         /// <summary>Frenlerden bağımsız ek ağırlık kaydırma (-1 sol .. +1 sağ); kurtarma hareketleri kullanır.</summary>
         [System.NonSerialized] public float extraWeightShift;
+        /// <summary>
+        /// Ana kanat pilotdan ayrıldı (yedek altında karabinalardan bırakıldı): kanopi, hatlar ve kolonlar
+        /// çizilmez; yalnızca pilot ve harness kalır.
+        /// </summary>
+        [System.NonSerialized] public bool mainReleased;
         /// <summary>Eller yukarı (0..1): frenler tamamen boş, eller makaraya kadar kalkar, fren hatları bombe yapar.</summary>
         [System.NonSerialized] public float leftHandUp;
         [System.NonSerialized] public float rightHandUp;
@@ -157,6 +162,7 @@ namespace ParaglidingSim
                 h = h * 31 + Mathf.RoundToInt(lineRadiusMm * 100f);
                 h = h * 31 + (showLines ? 1 : 0);
                 h = h * 31 + (showPilot ? 1 : 0);
+                h = h * 31 + (mainReleased ? 7 : 0);
                 h = h * 31 + Mathf.RoundToInt(extraWeightShift * 500f);
                 h = h * 31 + Mathf.RoundToInt(leftHandUp * 200f);
                 h = h * 31 + Mathf.RoundToInt(rightHandUp * 200f);
@@ -174,6 +180,34 @@ namespace ParaglidingSim
         public string ColourReference
         {
             get { return OzoneColours.GetZone1(zone1).code + "/" + OzoneColours.GetZone2(zone2).code; }
+        }
+
+        /// <summary>Yedek kolonunun harnese bağlandığı nokta (omuz askısı), kanat yerel uzayında.</summary>
+        public Vector3 ReserveAnchorLocal(int side)
+        {
+            return PilotToWing(ShoulderLocal(side) + HarnessUp * 0.05f - HarnessDir * 0.04f);
+        }
+
+        /// <summary>
+        /// Ana kanadı bırakır: o anki kanopi biçiminin bir kopyası pilotdan ayrılıp rüzgârla uzaklaşır,
+        /// pilot üzerinde kanat ve hat kalmaz.
+        /// </summary>
+        public void ReleaseMain()
+        {
+            if (mainReleased) return;
+            if (Application.isPlaying && _canopyGo != null && _canopyMesh != null && _canopyMesh.vertexCount > 0)
+            {
+                GameObject g = new GameObject("ReleasedCanopy");
+                g.transform.SetPositionAndRotation(_canopyGo.transform.position, _canopyGo.transform.rotation);
+                Mesh copy = Instantiate(_canopyMesh);
+                copy.hideFlags = HideFlags.None;
+                g.AddComponent<MeshFilter>().sharedMesh = copy;
+                MeshRenderer mr = g.AddComponent<MeshRenderer>();
+                mr.sharedMaterials = _canopyMats;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                g.AddComponent<ReleasedCanopy>().mesh = copy;
+            }
+            mainReleased = true;
         }
 
         /// <summary>Bedeni değiştirir ve uçuş ağırlığını o bedenin aralığına çeker.</summary>
@@ -222,7 +256,8 @@ namespace ParaglidingSim
                 GenieRace5Data.Get(harnessSize).carabinerDistanceCm / 100f,
                 leftBrake * mode, rightBrake * mode, WeightShift, canopyState);
             _properties = _geometry.ComputeProperties(flightWeightKg);
-            BuildCanopy();
+            if (mainReleased) { if (_canopyMesh != null) _canopyMesh.Clear(); }
+            else BuildCanopy();
             BuildLines();
             BuildHarness();
             ApplyColors();
@@ -855,8 +890,21 @@ namespace ParaglidingSim
             }
             for (int i = 0; i < LineSubCount; i++) _lt[i].Clear();
 
-            BuildSide(1);
-            BuildSide(-1);
+            if (!mainReleased)
+            {
+                BuildSide(1);
+                BuildSide(-1);
+            }
+            else if (showPilot)
+            {
+                // Kanat yok: eller kokpitin üstünde, yedeğin kolonlarına yakın durur.
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    Vector3 rest = PilotToWing(ShoulderLocal(side) + HarnessDir * 0.30f - HarnessUp * 0.16f
+                                               - new Vector3(side * 0.06f, 0f, 0f));
+                    BuildArm(side, rest, Vector3.right, 0.4f);
+                }
+            }
             if (showPilot) BuildPilotBody();
             BuildLabels();
 

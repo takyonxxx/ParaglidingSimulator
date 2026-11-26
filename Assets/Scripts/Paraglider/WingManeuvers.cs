@@ -46,6 +46,11 @@ namespace ParaglidingSim
         [System.NonSerialized] public float manualStall;
         [System.NonSerialized] public float manualPitch;
         /// <summary>
+        /// Uçuş simülasyonunun doğrudan verdiği tek taraflı sönme (0..1, açıklığın sönen oranı). Yedek altında
+        /// tek frenle etkisiz hale getirilen kanat için kullanılır: o taraftan sönüp ip gibi sarkar.
+        /// </summary>
+        [System.NonSerialized] public float manualCollapseLeft, manualCollapseRight;
+        /// <summary>
         /// Kapanma anındaki dinamik basınç oranı (trim hızında 1). Uçuş simülasyonu her karede yazar; hareket
         /// başladığı andaki değer o kapanmanın şiddetini belirler.
         /// </summary>
@@ -384,6 +389,12 @@ namespace ParaglidingSim
                     st.pulse = Mathf.Sin(_t * 9f) * st.stall;
                     rollT = 5f * st.stall * Mathf.Sin(_t * 2.1f);
                     zeta = 0.28f;
+                }
+                if (manualCollapseLeft > 0.001f || manualCollapseRight > 0.001f)
+                {
+                    st.collapseLeft = Mathf.Clamp01(manualCollapseLeft);
+                    st.collapseRight = Mathf.Clamp01(manualCollapseRight);
+                    st.pulse = Mathf.Sin(_t * 8f);          // sönen kumaş akımda dalgalanır
                 }
                 pitchT += manualPitch;
                 // Simetrik fren yunuslamayı sönümler: öne atılan kanat zamanında frenlenirse pilotun
