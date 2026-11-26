@@ -64,7 +64,7 @@ Ortak gölgelendirici değerleri betikten gelir: `_PgSunDir`, `_PgSunLight`, `_P
   değer = (yükseklik + 50) x 20. `Tools/dem_game.py` AWS "Terrain Tiles" karolarından (zoom 12, x 2378-2380,
   y 1600-1602) üretir; deniz dibi (kıyıdan uzaklaştıkça derinleşen) orada eklenir.
 - Bilinen noktalar (yerel x, z): Babadağ zirvesi 2730, -1080 (veride 1937 m); 1700 m pisti 1800, -90;
-  başlangıç 1540, 144 (sırt hattı üstünde, yön 312°, yerden 110 m = ~1730 m irtifa); Ölüdeniz -2310, 900; Hisarönü -1520, 3667;
+  başlangıç 1775, -92 (tam pistin üstü, yön 265° = pistin baktığı yön, yerden 60 m = ~1765 m irtifa); Ölüdeniz -2310, 900; Hisarönü -1520, 3667;
   Ovacık 179, 4556; teleferik iki bölüm: pistten sırtın en sivri hattı boyunca (312°) 1200 m ara istasyonuna (495, 1085), oradan
   288° yönünde alt istasyona (-1400, 1700; ~255 m). Kullanıcı önceki üç güzergâhı (324°, 284°, 321°+293°) reddetti
   ("sağda / solda kaldı"); bu dördüncüsü henüz onaylanmadı. Antenler hatta 350 m'den yakına konmaz.
@@ -76,7 +76,7 @@ Ortak gölgelendirici değerleri betikten gelir: `_PgSunDir`, `_PgSunLight`, `_P
 
 ## 1700 m kalkış alanı (kullanıcının fotoğraflarından)
 
-- Pist batıya (270°) bakan açık renkli beton eğik düzlemdir (68 x 64 m), ortasında pusula gülü; arkasında taş
+- Pist tam denize (265°, `PadHeadingDeg`) bakan açık renkli beton eğik düzlemdir (68 x 64 m), ortasında pusula gülü; arkasında taş
   döşeli hazırlık alanı, onun arkasında boyunca ahşap restoran + teras, kuzey ucunda iki katlı bölüm.
 - Teleferik üst istasyonu (koyu çatı, kırmızı duvar) pistin sağ ön çaprazında, sırtın burnundadır; denizden
   bakınca istasyon solda (kuzeyde), pist ortada, dağ sağda yükselir.

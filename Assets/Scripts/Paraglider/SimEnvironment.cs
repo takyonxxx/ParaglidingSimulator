@@ -19,16 +19,21 @@ namespace ParaglidingSim
         /// <summary>Babadağ 1700 m kalkış pisti (veriden seçilen, 1700 m'deki en düz sırt noktası).</summary>
         public static readonly Vector3 Takeoff1700 = new Vector3(1800f, 1711f, -90f);
         /// <summary>
-        /// Uçuşun başladığı yer: pistin 350 m önü, sırtın en belirgin (en sivri) hattı üzerinde; kanat sırt
-        /// boyunca aşağıya, denize / vadiye dönük (312°). Teleferiğin üst bölümü de bu hattı izler.
+        /// Kalkış pistinin baktığı yön: tam denize. Pistten 255-275° arasındaki her yönde deniz ~4 km ileridedir;
+        /// ortası alınmıştır. Beton pist, pusula gülü, taş döşeli hazırlık alanı ve restoran bu yöne göre dizilir.
         /// </summary>
-        public const float StartX = 1540f, StartZ = 144f, StartHeadingDeg = 312f;
+        public const float PadHeadingDeg = 265f;
+        /// <summary>
+        /// Uçuşun başladığı yer: tam 1700 m pistinin üstü (pistin üst kenarının 25 m ilerisi), kanat pistle aynı
+        /// yöne, denize dönük.
+        /// </summary>
+        public const float StartX = 1775f, StartZ = -92f, StartHeadingDeg = PadHeadingDeg;
         public const int TextureSize = 2048;       // pikseli ~6 m (1024'te ~12 m idi: yakından bulanıktı)
         /// <summary>
-        /// Başlangıç yüksekliği (yerden, m). Varsayılan, pistin önünde 1700 m irtifaya denk gelir (zemin ~1595 m).
+        /// Başlangıç yüksekliği (yerden, m). Varsayılan, pistin 60 m üstüdür (~1765 m irtifa).
         /// Panelden 50-5000 m arasında ayarlanır.
         /// </summary>
-        public const float DefaultStartHeight = 110f;
+        public const float DefaultStartHeight = 60f;
         public static float StartHeightAboveGround = DefaultStartHeight;
         /// <summary>Açılıştaki kamera: tam arkadan, hafif yukarıdan, kanadın tamamı görünecek uzaklıkta.</summary>
         public const float DefaultCamYaw = 0f, DefaultCamPitch = 9f, DefaultCamDistance = 19f;
@@ -1070,14 +1075,14 @@ namespace ParaglidingSim
             Box(redV, redT, new Vector3(hi.x, hi.y - 1.0f, hi.z), 9.12f, 2.6f, 16.12f, yaw);
 
             // ---- 1700 m kalkış alanı (fotoğraflara göre) ----
-            // Pist batıya, denize bakar: açık renkli beton, eğimli geniş bir dikdörtgen; ortasında pusula gülü.
+            // Pist tam denize bakar (PadHeadingDeg): açık renkli beton, eğimli geniş bir dikdörtgen; ortasında pusula gülü.
             // Arkasında (yokuş yukarı) taş döşeli hazırlık alanı, onun arkasında ahşap restoran ve teras.
             // Teleferik istasyonu pistin sağ ön çaprazında, sırtın burnundadır; arkadan telesiyej üst pistlere çıkar.
             var padV = new System.Collections.Generic.List<Vector3>(); var padT = new System.Collections.Generic.List<int>();
             var paveV = new System.Collections.Generic.List<Vector3>(); var paveT = new System.Collections.Generic.List<int>();
             var woodV = new System.Collections.Generic.List<Vector3>(); var woodT = new System.Collections.Generic.List<int>();
             var markV = new System.Collections.Generic.List<Vector3>(); var markT = new System.Collections.Generic.List<int>();
-            const float padYaw = 270f, padHalfW = 34f, padLen = 64f, apron = 22f;
+            const float padYaw = PadHeadingDeg, padHalfW = 34f, padLen = 64f, apron = 22f;
             Quaternion pq = Quaternion.Euler(0f, padYaw, 0f);
             Vector3 pf = pq * Vector3.forward, pr = pq * Vector3.right;
             Vector3 pc = new Vector3(Takeoff1700.x, 0f, Takeoff1700.z);
