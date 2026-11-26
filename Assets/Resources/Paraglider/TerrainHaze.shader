@@ -28,6 +28,7 @@ Shader "ParaglidingSim/TerrainHaze"
             float _Detail;
             float4 _PgCloudOffset;
             float _PgCloudShadow;
+            float _PgCloudCover;
 
             // Arazi dokusu yakından bulanık kalır (pikseli ~12 m); yakında bu gürültü ot ve toprak
             // dokusu izlenimi verir.
@@ -72,7 +73,7 @@ Shader "ParaglidingSim/TerrainHaze"
                 // Bulut gölgeleri: rüzgârla kayan büyük, yumuşak kenarlı gölge lekeleri güneş ışığını keser.
                 float2 cp = (i.wp.xz + _PgCloudOffset.xz) * 0.00085;
                 float cover = 0.62 * vnoise(cp) + 0.38 * vnoise(cp * 2.7 + 13.1);
-                float shadow = smoothstep(0.50, 0.66, cover) * _PgCloudShadow;
+                float shadow = smoothstep(0.50 - 0.34 * _PgCloudCover, 0.66 - 0.34 * _PgCloudCover, cover) * _PgCloudShadow;
                 float3 light = float3(0.50, 0.54, 0.62) + float3(1.00, 0.96, 0.88) * (0.72 * ndl * _PgSunLight * (1.0 - 0.62 * shadow));
                 float dist = distance(_WorldSpaceCameraPos, i.wp);
                 if (_Detail > 0.001)

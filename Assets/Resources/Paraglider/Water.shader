@@ -27,6 +27,7 @@ Shader "ParaglidingSim/Water"
             float _HazeDistance;
             float4 _PgCloudOffset;
             float _PgCloudShadow;
+            float _PgCloudCover;
             float4 _PgSunDir;
             float4 _PgHaze;
             float _PgSunLight;
@@ -93,7 +94,7 @@ Shader "ParaglidingSim/Water"
 
                 float2 cp = (i.wp.xz + _PgCloudOffset.xz) * 0.00085;
                 float cover = 0.62 * vnoise(cp) + 0.38 * vnoise(cp * 2.7 + 13.1);
-                float shadow = smoothstep(0.50, 0.66, cover) * _PgCloudShadow;
+                float shadow = smoothstep(0.50 - 0.34 * _PgCloudCover, 0.66 - 0.34 * _PgCloudCover, cover) * _PgCloudShadow;
                 float lit = 0.45 + 0.55 * _PgSunLight * (1.0 - 0.6 * shadow);
 
                 float3 body = lerp(_Shallow.rgb, _Deep.rgb, saturate(i.depth)) * lit;

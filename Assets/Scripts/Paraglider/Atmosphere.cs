@@ -44,6 +44,13 @@ namespace ParaglidingSim
         public Vector3 normal = Vector3.up;
         /// <summary>Biçim düzensizliği için tohum.</summary>
         public float seed;
+        /// <summary>
+        /// Kümülonimbüs gelişmişliği 0..1 (hava durumu ayarından): bulut kule gibi yükselir ve kararır, tabanına
+        /// yaklaşan her şeyi içine çeker, en güçlü olduğu yerde altından yağmur çiseler.
+        /// </summary>
+        public float cb;
+        public Renderer cloudRenderer;
+        public float cloudShade = -1f;
     }
 
     /// <summary>
@@ -83,13 +90,49 @@ namespace ParaglidingSim
             float g2 = 2f * Mathf.PerlinNoise(t / 1.3f + p.x * 0.010f, 31.3f + p.z * 0.010f) - 1f;
             // Çarpık dağılım: çoğu zaman ortalamanın biraz altında, ara sıra sert darbe.
             float gust = (1.9f * g1 * g1 - 0.48f) + 0.40f * g2;
-            float mult = Mathf.Max(0.1f, 1f + 0.22f * slow + 0.80f * Gustiness * gust);
-            float wob = (10f + 28f * Gustiness) * (2f * Mathf.PerlinNoise(t / 30f, 77.7f) - 1f)
-                        + 14f * Gustiness * (2f * Mathf.PerlinNoise(t / 3f + p.z * 0.006f, 91.1f) - 1f);
+            // Fırtınaya doğru rüzgâr hem güçlenir hem darbelenir (CB'nin önünden gelen sağanak cephesi).
+            float storm = Storm;
+            float gusty = Mathf.Clamp01(Gustiness + 0.5f * storm);
+            float mult = Mathf.Max(0.1f, 1f + 0.22f * slow + 0.80f * gusty * gust) * (1f + 0.45f * storm);
+            float wob = (10f + 28f * gusty) * (2f * Mathf.PerlinNoise(t / 30f, 77.7f) - 1f)
+                        + 14f * gusty * (2f * Mathf.PerlinNoise(t / 3f + p.z * 0.006f, 91.1f) - 1f);
             float to = (WindFromDeg + 180f + wob) * Mathf.Deg2Rad;
             return new Vector3(Mathf.Sin(to), 0f, Mathf.Cos(to)) * (WindSpeedAt(agl, p.y) * mult);
         }
         public static bool ShowThermals = true;
+        /// <summary>
+        /// Hava durumu 0..1 (panel sürgüsü): 0 açık gök, 0.25 güzel hava kümülüsü, 0.5 gelişen kümülüs,
+        /// 0.75'ten sonra kümülonimbüs, 1 fırtına. Arttıkça bulutlar büyür ve kararır, güneş kapanır, rüzgâr
+        /// darbelenir; güçlü termiklerin bulutu CB'ye döner (bulut çekimi, türbülans, altında çisenti).
+        /// </summary>
+        public static float Weather = 0.25f;
+        /// <summary>Kapalılık 0..1: bulut örtüsünün güneşi kesme oranı.</summary>
+        public static float Overcast { get { return Mathf.InverseLerp(0.35f, 0.95f, Weather); } }
+        /// <summary>Fırtına gelişmişliği 0..1: hava durumu %50'nin üstünde başlar.</summary>
+        public static float Storm { get { return Mathf.InverseLerp(0.5f, 1f, Weather); } }
+
+        /// <summary>
+        /// Noktadaki yağmur şiddeti 0..1: yalnızca iyice gelişmiş bir CB'nin tabanının altında, ortasına
+        /// doğru artar (hafif çisenti).
+        /// </summary>
+        public static float RainAt(Vector3 p)
+        {
+            float best = 0f;
+            for (int i = 0; i < Thermals.Count; i++)
+            {
+                Thermal t = Thermals[i];
+                if (t.cb < 0.45f || t.cloud == null || t.cloudAmount < 0.3f) continue;
+                Vector3 c = t.cloud.position;
+                if (p.y > c.y + 120f) continue;
+                float a = 0.40f * t.cloudSize * t.cloudWide;
+                float dx = p.x - c.x, dz = p.z - c.z;
+                float d = Mathf.Sqrt(dx * dx + dz * dz);
+                if (d > a) continue;
+                float r = (t.cb - 0.45f) / 0.55f * Mathf.Clamp01((a - d) / (0.45f * a));
+                if (r > best) best = r;
+            }
+            return best;
+        }
         /// <summary>
         /// Hava sertliği 0..1 (panel sürgüsü). 0.5 = normal gün. Termik gücünü (x0.4 .. x1.6) ve türbülansı
         /// (x0 .. x2) birlikte ölçekler. 0.5'in üstünde türbülanslı yerlerde kapanmalar olur.
@@ -104,6 +147,8 @@ namespace ParaglidingSim
         public static float Difficulty { get { return Mathf.InverseLerp(0.5f, 1f, Intensity); } }
         public static bool CollapsesOn { get { return Intensity >= 0.495f; } }
         public static bool VarioSound = true;
+        /// <summary>Arka planda hafif rüzgâr sesi (hava hızıyla güçlenir ve tizleşir).</summary>
+        public static bool WindSound = true;
 
         public static readonly List<Thermal> Thermals = new List<Thermal>();
 
@@ -267,6 +312,11 @@ namespace ParaglidingSim
                     float dx = p.x - axis.x;
                     float dz = p.z - axis.z;
                     float r = RadiusAt(t, zrel);
+                    // Bulut çekimi: CB'nin tabanına yaklaştıkça (son 600 m) yükselme zayıflamaz, güçlenir ve
+                    // çok daha geniş bir alanı kaplar; bulutun içinde de sürer. Çıkmak için erken kaçmak gerekir.
+                    float cb = t.cb;
+                    float nearBase = zrel > top ? Mathf.Clamp01(1f - (zrel - top) / inCloud) : Mathf.Clamp01(1f - (top - zrel) / 600f);
+                    r *= 1f + 1.4f * cb * nearBase;
                     float d2 = dx * dx + dz * dz;
                     if (d2 > 9f * r * r) continue;
                     float d = Mathf.Sqrt(d2);
@@ -274,6 +324,8 @@ namespace ParaglidingSim
                     float shape = Mathf.Clamp01(zrel / 120f);
                     if (zrel > top) shape *= 0.9f * Mathf.Clamp01(1f - (zrel - top) / inCloud);
                     else shape *= 0.75f + 0.25f * Mathf.Clamp01((top - zrel) / 300f) + 0.15f * Mathf.Clamp01(1f - (top - zrel) / 200f);
+                    shape *= 1f + 0.6f * cb;
+                    shape += 1.5f * cb * nearBase * nearBase;
                     float w0 = t.strength * solar * t.activity * shape * gain;
                     float q = d / r;
                     // Çekirdek düz tepeli: ortada geniş ve düzgün bir yükselme, kenarda hızlı düşüş.
@@ -288,12 +340,14 @@ namespace ParaglidingSim
                     // Türbülans çekirdekte değil, termiğin dış kenarındadır (yükselen ve çöken havanın sınırı).
                     float edge = (q - 1.3f) / 0.30f;
                     turb += 0.07f * w0 * Mathf.Exp(-edge * edge);
+                    // CB'nin çekim bölgesi çalkantılıdır.
+                    turb += 0.22f * cb * nearBase * core;
                 }
             }
             s.wind *= 1f - Mathf.Clamp(drag, 0f, 0.6f);
             s.thermal = th;
             s.lift += th;
-            s.turbulence = Mathf.Clamp01((0.05f + 0.07f * solar + turb) * TurbulenceGain);
+            s.turbulence = Mathf.Clamp01((0.05f + 0.07f * solar + turb + 0.18f * Storm) * TurbulenceGain);
             return s;
         }
     }
@@ -353,14 +407,18 @@ namespace ParaglidingSim
             {
                 _sky = new Material(sky);
                 // Daha gerçekçi güneş: küçük, parlak disk ve çevresinde yumuşak hale.
-                if (_sky.HasProperty("_SunSize")) _sky.SetFloat("_SunSize", 0.042f);
-                if (_sky.HasProperty("_SunSizeConvergence")) _sky.SetFloat("_SunSizeConvergence", 3.2f);
+                if (_sky.HasProperty("_SunSize")) _sky.SetFloat("_SunSize", 0.034f);
+                if (_sky.HasProperty("_SunSizeConvergence")) _sky.SetFloat("_SunSizeConvergence", 4.5f);
                 // Ufuk altı pus rengindedir: uzaktaki arazi de aynı renge solduğu için ufuk çizgisi yumuşar.
-                if (_sky.HasProperty("_SkyTint")) _sky.SetColor("_SkyTint", new Color(0.36f, 0.52f, 0.72f));
+                if (_sky.HasProperty("_SkyTint")) _sky.SetColor("_SkyTint", ClearSkyTint);
                 if (_sky.HasProperty("_GroundColor")) _sky.SetColor("_GroundColor", SimEnvironment.HazeColor);
                 RenderSettings.skybox = _sky;
             }
         }
+
+        // Açık havada gök: doygun mavi. Kapalı havada griye döner.
+        static readonly Color ClearSkyTint = new Color(0.26f, 0.44f, 0.84f);
+        static readonly Color StormSkyTint = new Color(0.52f, 0.55f, 0.60f);
 
         void UpdateSun(bool force)
         {
@@ -369,10 +427,14 @@ namespace ParaglidingSim
             Shader.SetGlobalVector("_PgSunDir", new Vector4(dir.x, Mathf.Max(dir.y, 0.05f), dir.z, 0f));
             // Pus ve yer ışığı güneşle birlikte değişir: alçak güneşte pus ısınır ve kararır.
             float dayK = Mathf.Clamp01(sinEl * 1.8f);
+            float over = AirModel.Overcast;
             Color haze = Color.Lerp(new Color(0.80f, 0.55f, 0.40f), SimEnvironment.HazeColor, Mathf.Clamp01(sinEl * 2.6f))
                          * Mathf.Lerp(0.35f, 1f, dayK);
+            // Kapalı havada pus grileşir ve kararır; güneş ışığı bulut örtüsünden süzülerek zayıflar.
+            haze = Color.Lerp(haze, new Color(0.56f, 0.59f, 0.64f) * Mathf.Lerp(0.35f, 1f, dayK), 0.85f * over);
             Shader.SetGlobalColor("_PgHaze", haze);
-            Shader.SetGlobalFloat("_PgSunLight", Mathf.Lerp(0.15f, 1f, dayK));
+            Shader.SetGlobalFloat("_PgSunLight", Mathf.Lerp(0.15f, 1f, dayK) * (1f - 0.60f * over));
+            Shader.SetGlobalFloat("_PgCloudCover", over);
             if (_sky != null && _sky.HasProperty("_GroundColor")) _sky.SetColor("_GroundColor", haze);
             if (_sun != null)
             {
@@ -380,13 +442,15 @@ namespace ParaglidingSim
                 if (d.y < 0.02f) { d.y = 0.02f; d.Normalize(); }
                 _sun.transform.rotation = Quaternion.LookRotation(-d, Vector3.up);
                 float k = Mathf.Clamp01(sinEl * 1.8f);
-                _sun.intensity = Mathf.Lerp(0.15f, 1.45f, k);
-                _sun.color = Color.Lerp(new Color(1f, 0.58f, 0.32f), new Color(1f, 0.97f, 0.90f), Mathf.Clamp01(sinEl * 2.4f));
+                _sun.intensity = Mathf.Lerp(0.15f, 1.45f, k) * (1f - 0.65f * over);
+                // Öğle güneşi saf beyaz değil, sıcak sarıdır; alçaldıkça turuncuya döner.
+                _sun.color = Color.Lerp(new Color(1f, 0.58f, 0.32f), new Color(1f, 0.90f, 0.62f), Mathf.Clamp01(sinEl * 2.4f));
                 if (_sky != null)
                 {
-                    if (_sky.HasProperty("_Exposure")) _sky.SetFloat("_Exposure", Mathf.Lerp(0.55f, 1.25f, k));
+                    if (_sky.HasProperty("_Exposure")) _sky.SetFloat("_Exposure", Mathf.Lerp(0.55f, 1.20f, k) * (1f - 0.45f * over));
                     if (_sky.HasProperty("_AtmosphereThickness"))
-                        _sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(1.6f, 0.95f, Mathf.Clamp01(sinEl * 2f)));
+                        _sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(1.6f, 1.08f, Mathf.Clamp01(sinEl * 2f)));
+                    if (_sky.HasProperty("_SkyTint")) _sky.SetColor("_SkyTint", Color.Lerp(ClearSkyTint, StormSkyTint, over));
                 }
             }
             _giTimer -= Time.deltaTime;
@@ -657,8 +721,8 @@ namespace ParaglidingSim
         /// </summary>
         Mesh BuildCloudMesh(System.Random rng, float size, float height)
         {
-            const int lat = 9;
-            const int lon = 14;
+            const int lat = 11;
+            const int lon = 18;
             int big = 10 + rng.Next(5);
             int small = 26 + rng.Next(14);
             List<Vector3> verts = new List<Vector3>((big + small) * (lat + 1) * lon);
@@ -703,7 +767,8 @@ namespace ParaglidingSim
                         // Küre yüzeyi hafifçe pürüzlü: tam yuvarlak görünmesin.
                         float bump = 1f + 0.10f * Mathf.Sin(u * 3f + b) * rr + 0.07f * Mathf.Cos(vv * 4f + b * 1.7f);
                         Vector3 pnt = c + new Vector3(rr * Mathf.Cos(u) * rad * bump, y * rad * squash * bump, rr * Mathf.Sin(u) * rad * bump);
-                        if (pnt.y < 0f) pnt.y = 0f;                 // düz taban
+                        // Taban düzdür ama keskin bir kesik değildir: tabanın altına inen kısım yumuşakça yassılır.
+                        if (pnt.y < 0f) pnt.y = -0.04f * rad * (1f - Mathf.Exp(pnt.y / (0.25f * rad)));
                         verts.Add(pnt);
                     }
                 }
@@ -775,7 +840,7 @@ namespace ParaglidingSim
                 Material m = new Material(soft);
                 m.SetColor("_Color", new Color(1f, 1f, 1f, 1f));
                 m.SetColor("_Shade", new Color(0.60f, 0.65f, 0.74f, 1f));
-                m.SetFloat("_Softness", 2.0f);
+                m.SetFloat("_Softness", 1.6f);
                 m.SetFloat("_Opacity", 0.92f);
                 m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 5;
                 return m;
@@ -797,6 +862,7 @@ namespace ParaglidingSim
                 t.cloudSize = Mathf.Min(1500f, t.radius * Mathf.Lerp(5.0f, 7.5f, q));
                 t.cloudHeight = Mathf.Lerp(150f, 420f, q);
                 t.cloud = NewCloud(rng, t.cloudSize, t.cloudHeight);
+                t.cloudRenderer = t.cloud.GetComponent<Renderer>();
                 t.cloudAmount = 0.6f;
             }
             // Arazinin üstüne serpiştirilmiş küçük güzel hava kümülüsleri: termiğe bağlı değildir, rüzgârla
@@ -820,6 +886,93 @@ namespace ParaglidingSim
                 c.position = new Vector3(Mathf.Cos(a) * d, 0f, Mathf.Sin(a) * d);
                 _extraClouds.Add(c);
             }
+        }
+
+        // ------------------------------------------------------------------ yağmur (çisenti)
+
+        MaterialPropertyBlock _mpb;
+        const int RainDrops = 420;
+        GameObject _rainGo;
+        Mesh _rainMesh;
+        Material _rainMat;
+        Vector3[] _rainPos, _rainVerts;
+        float _rain;
+        /// <summary>Kameranın bulunduğu yerdeki yağmur şiddeti 0..1 (görüntü için yumuşatılmış).</summary>
+        public float RainNow { get { return _rain; } }
+
+        /// <summary>
+        /// Çisenti: kameranın çevresindeki bir kutunun içinde düşen ince, yarı saydam damla çizgileri. Damlalar
+        /// rüzgârla yatar; kutudan çıkan karşı yüzden geri girer. Yalnızca güçlü bir CB'nin altında görünür.
+        /// </summary>
+        void UpdateRain()
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            Vector3 cp = cam.transform.position;
+            _rain = Mathf.MoveTowards(_rain, AirModel.RainAt(cp), Time.deltaTime / 4f);
+            if (_rain < 0.02f)
+            {
+                if (_rainGo != null && _rainGo.activeSelf) _rainGo.SetActive(false);
+                return;
+            }
+            const float box = 16f, boxY = 12f;
+            if (_rainGo == null)
+            {
+                _rainGo = new GameObject("Rain");
+                _rainMesh = new Mesh();
+                _rainMesh.name = "Rain";
+                _rainMesh.MarkDynamic();
+                _rainPos = new Vector3[RainDrops];
+                _rainVerts = new Vector3[RainDrops * 4];
+                System.Random rng = new System.Random(4411);
+                int[] tr = new int[RainDrops * 6];
+                for (int i = 0; i < RainDrops; i++)
+                {
+                    _rainPos[i] = new Vector3((float)(rng.NextDouble() * 2.0 - 1.0) * box, (float)(rng.NextDouble() * 2.0 - 1.0) * boxY,
+                        (float)(rng.NextDouble() * 2.0 - 1.0) * box);
+                    int v = i * 4, k = i * 6;
+                    tr[k] = v; tr[k + 1] = v + 1; tr[k + 2] = v + 2; tr[k + 3] = v; tr[k + 4] = v + 2; tr[k + 5] = v + 3;
+                }
+                _rainMesh.vertices = _rainVerts;
+                _rainMesh.triangles = tr;
+                _rainGo.AddComponent<MeshFilter>().sharedMesh = _rainMesh;
+                MeshRenderer mr = _rainGo.AddComponent<MeshRenderer>();
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                _rainMat = NewMat(new Color(0.86f, 0.90f, 0.96f, 0.3f), true);
+                mr.sharedMaterial = _rainMat;
+            }
+            if (!_rainGo.activeSelf) _rainGo.SetActive(true);
+            Color rc = new Color(0.86f, 0.90f, 0.96f, 0.10f + 0.30f * _rain);
+            if (_rainMat.HasProperty("_BaseColor")) _rainMat.SetColor("_BaseColor", rc);
+            if (_rainMat.HasProperty("_Color")) _rainMat.SetColor("_Color", rc);
+
+            // Damla hızı: düşüş + rüzgâr; kamera hareket ettikçe kutu onunla gelir (damlalar yerinde kalır gibi).
+            Vector3 vel = Vector3.down * 7.5f + AirModel.WindDir * (AirModel.WindKmh / 3.6f);
+            Vector3 streak = vel.normalized * 0.55f;
+            Vector3 side = Vector3.Cross(streak, cam.transform.forward);
+            side = side.sqrMagnitude > 1e-6f ? side.normalized * 0.010f : Vector3.right * 0.010f;
+            float dt = Time.deltaTime;
+            int shown = Mathf.RoundToInt(RainDrops * Mathf.Clamp01(0.25f + 0.75f * _rain));
+            for (int i = 0; i < RainDrops; i++)
+            {
+                Vector3 q = _rainPos[i] + vel * dt;
+                Vector3 rel = q - cp;
+                if (rel.x > box) q.x -= 2f * box; else if (rel.x < -box) q.x += 2f * box;
+                if (rel.y > boxY) q.y -= 2f * boxY; else if (rel.y < -boxY) q.y += 2f * boxY;
+                if (rel.z > box) q.z -= 2f * box; else if (rel.z < -box) q.z += 2f * box;
+                // Kamera çok uzağa sıçradıysa (yeniden başlatma) damlayı kutuya geri al.
+                if ((q - cp).sqrMagnitude > 4f * box * box) q = cp + new Vector3(Mathf.Repeat(q.x, 2f * box) - box, Mathf.Repeat(q.y, 2f * boxY) - boxY, Mathf.Repeat(q.z, 2f * box) - box);
+                _rainPos[i] = q;
+                int v = i * 4;
+                if (i >= shown) { _rainVerts[v] = _rainVerts[v + 1] = _rainVerts[v + 2] = _rainVerts[v + 3] = q; continue; }
+                _rainVerts[v] = q - side;
+                _rainVerts[v + 1] = q + side;
+                _rainVerts[v + 2] = q + side - streak;
+                _rainVerts[v + 3] = q - side - streak;
+            }
+            _rainMesh.vertices = _rainVerts;
+            _rainMesh.bounds = new Bounds(cp, new Vector3(4f * box, 4f * boxY, 4f * box));
         }
 
         // ------------------------------------------------------------------ vario
@@ -884,10 +1037,30 @@ namespace ParaglidingSim
                     t.cloud.position = p;
                     // Bulut termiği gecikmeyle izler: termik çalıştıkça dakikalar içinde büyür, termik
                     // sönünce hemen kaybolmaz, yavaşça dağılır. Yatayda genişler, dikeyde gücüne göre kabarır.
+                    // CB gelişmişliği: fırtına ayarı arttıkça önce en güçlü termiklerin, sonra daha fazlasının
+                    // bulutu kümülonimbüse döner. Her termik için eşik sabittir (tohumundan).
+                    float pick = Mathf.Repeat(Mathf.Sin(t.seed * 12.9898f) * 43758.547f, 1f);
+                    float cbTarget = AirModel.Storm * Mathf.Clamp01((AirModel.Storm - 0.75f * pick) / 0.35f)
+                                     * Mathf.InverseLerp(1.8f, 4.2f, t.strength);
+                    t.cb = Mathf.MoveTowards(t.cb, cbTarget, Time.deltaTime / 6f);
+                    float weather = AirModel.Weather;
                     float rate = vis > t.cloudAmount ? 1f / 70f : 1f / 200f;
-                    t.cloudAmount = Mathf.MoveTowards(t.cloudAmount, Mathf.Clamp01(vis * 1.15f), rate * Time.deltaTime);
-                    float wide = Mathf.Lerp(0.35f, 1f, Mathf.Sqrt(t.cloudAmount));
-                    float tall = Mathf.Lerp(0.20f, 1f, t.cloudAmount);
+                    if (t.cb > 0.05f) rate = 1f / 12f;
+                    // Açık gökte (hava durumu 0) bulut neredeyse oluşmaz; CB kendi kendini besler, sönmez.
+                    float amountTarget = Mathf.Max(Mathf.Clamp01(vis * 1.15f) * Mathf.Clamp01(0.15f + 3.4f * weather), t.cb);
+                    t.cloudAmount = Mathf.MoveTowards(t.cloudAmount, amountTarget, rate * Time.deltaTime);
+                    float wide = Mathf.Lerp(0.35f, 1f, Mathf.Sqrt(t.cloudAmount)) * (1f + 0.5f * weather + 0.9f * t.cb);
+                    float tall = Mathf.Lerp(0.20f, 1f, t.cloudAmount) * (1f + 0.8f * weather + 3.4f * t.cb);
+                    // Kararma: kule büyüdükçe tabanı ve gölgede kalan yüzü koyulaşır.
+                    float shade = Mathf.Clamp01(0.55f * AirModel.Overcast + 0.75f * t.cb);
+                    if (t.cloudRenderer != null && Mathf.Abs(shade - t.cloudShade) > 0.01f)
+                    {
+                        t.cloudShade = shade;
+                        if (_mpb == null) _mpb = new MaterialPropertyBlock();
+                        _mpb.SetColor("_Color", Color.Lerp(Color.white, new Color(0.66f, 0.68f, 0.72f), shade));
+                        _mpb.SetColor("_Shade", Color.Lerp(new Color(0.60f, 0.65f, 0.74f), new Color(0.24f, 0.26f, 0.32f), shade));
+                        t.cloudRenderer.SetPropertyBlock(_mpb);
+                    }
                     t.cloud.localScale = new Vector3(wide, tall, wide);
                     t.cloudWide = wide;
                     t.cloudTall = tall;
@@ -895,12 +1068,23 @@ namespace ParaglidingSim
                     if (t.cloud.gameObject.activeSelf != cshow) t.cloud.gameObject.SetActive(cshow);
                 }
             }
+            // Öbür bulutlar (ufuktakiler ve serpiştirilmişler) hava durumuyla birlikte büyür ve grileşir.
+            float wNow = AirModel.Weather, overNow = AirModel.Overcast;
+            if (_cloudMat != null && _cloudMat.HasProperty("_Shade"))
+            {
+                _cloudMat.SetColor("_Color", Color.Lerp(Color.white, new Color(0.70f, 0.72f, 0.76f), overNow));
+                _cloudMat.SetColor("_Shade", Color.Lerp(new Color(0.60f, 0.65f, 0.74f), new Color(0.32f, 0.35f, 0.41f), overNow));
+            }
+            Vector3 extraScale = new Vector3(1f + 1.3f * wNow, 1f + 1.8f * wNow, 1f + 1.3f * wNow) * Mathf.Clamp01(0.2f + 3.2f * wNow);
             for (int i = 0; i < _extraClouds.Count; i++)
             {
                 Vector3 p = _extraClouds[i].position;
                 p.y = cloudBase + 40f * Mathf.Sin(i * 1.7f);
                 _extraClouds[i].position = p;
+                _extraClouds[i].localScale = extraScale;
             }
+            for (int i = 0; i < _driftClouds.Count; i++) _driftClouds[i].localScale = extraScale;
+            UpdateRain();
             if (windChanged)
             {
                 _lastWindDeg = AirModel.WindFromDeg;
@@ -912,7 +1096,7 @@ namespace ParaglidingSim
             Vector3 w = AirModel.WindDir * (AirModel.WindKmh / 3.6f * 1.2f + 0.6f);
             _cloudOffset -= w * Time.deltaTime;
             Shader.SetGlobalVector("_PgCloudOffset", new Vector4(_cloudOffset.x, 0f, _cloudOffset.z, 0f));
-            Shader.SetGlobalFloat("_PgCloudShadow", Mathf.Clamp01(0.35f + 0.65f * solar));
+            Shader.SetGlobalFloat("_PgCloudShadow", Mathf.Clamp01(0.35f + 0.65f * solar + 0.4f * overNow));
             // Serpiştirilmiş küçük bulutlar da rüzgârla sürüklenir; arazinin dışına çıkan karşı kenardan geri gelir.
             float wrap = SimEnvironment.TerrainSize * 0.62f;
             for (int i = 0; i < _driftClouds.Count; i++)
@@ -933,6 +1117,13 @@ namespace ParaglidingSim
                 float climbNow = on ? -_sim.SinkMs : 0f;
                 if (on && _sim.ReserveDeployed) climbNow = Mathf.Max(climbNow, -2f);
                 _vario.climb = climbNow;
+                // Rüzgâr sesi: dururken hafif bir esinti; uçarken hava hızıyla güçlenir ve tizleşir (hatların ve
+                // kaskın çevresindeki akım), türbülansta ve darbede dalgalanır.
+                float speedK = _sim != null && _sim.running ? Mathf.Clamp01(_sim.AirSpeedKmh / 65f) : 0f;
+                float ambient = 0.10f + 0.12f * Mathf.Clamp01(AirModel.WindKmh / 40f);
+                float turbK = _sim != null && _sim.running ? _sim.Turbulence : 0f;
+                _vario.wind = AirModel.WindSound ? Mathf.Clamp01(ambient + 0.75f * speedK * speedK + 0.25f * turbK) : 0f;
+                _vario.windTone = speedK;
             }
         }
     }
@@ -945,6 +1136,11 @@ namespace ParaglidingSim
     {
         public volatile float climb;
         public volatile bool active;
+        /// <summary>Rüzgâr sesi düzeyi 0..1 ve tizliği 0..1 (ana iş parçacığı günceller).</summary>
+        public volatile float wind;
+        public volatile float windTone;
+        uint _noise = 0x9E3779B9u;
+        float _windLevel, _windLp1, _windLp2, _windHp, _gustLp;
         double _phase, _beep;
         float _amp;
         int _rate = 48000;
@@ -960,8 +1156,29 @@ namespace ParaglidingSim
             float c = climb;
             bool on = active;
             int frames = data.Length / channels;
+            float windTarget = wind, tone = windTone;
+            // Süzgeç katsayıları: yavaş hızda boğuk uğultu, hızlandıkça tizleşen hışırtı.
+            float cut = Mathf.Lerp(260f, 1400f, tone);
+            float lpK = 1f - Mathf.Exp(-2f * Mathf.PI * cut / _rate);
+            float hpK = 1f - Mathf.Exp(-2f * Mathf.PI * 70f / _rate);
+            float gustK = 1f - Mathf.Exp(-2f * Mathf.PI * 0.6f / _rate);
             for (int i = 0; i < frames; i++)
             {
+                // ---- Rüzgâr: süzülmüş gürültü, düzeyi saniyeler içinde kendiliğinden dalgalanır ----
+                _noise ^= _noise << 13; _noise ^= _noise >> 17; _noise ^= _noise << 5;
+                float white = (_noise & 0xFFFFFF) / 8388608f - 1f;
+                _windLevel += (windTarget - _windLevel) * 0.00008f;
+                if (_windLevel > 0.0005f)
+                {
+                    _gustLp += (white - _gustLp) * gustK;                 // çok yavaş gürültü: esinti dalgası
+                    _windLp1 += (white - _windLp1) * lpK;
+                    _windLp2 += (_windLp1 - _windLp2) * lpK;              // iki kutuplu alçak geçiren
+                    _windHp += (_windLp2 - _windHp) * hpK;                // en alttaki gümbürtüyü at
+                    float wsamp = (_windLp2 - _windHp) * _windLevel * (1f + 28f * _gustLp) * 0.55f;
+                    if (wsamp > 0.5f) wsamp = 0.5f; else if (wsamp < -0.5f) wsamp = -0.5f;
+                    int wo = i * channels;
+                    for (int ch = 0; ch < channels; ch++) data[wo + ch] += wsamp;
+                }
                 float target = 0f;
                 double freq = 0.0;
                 if (on && c > 0.15f)

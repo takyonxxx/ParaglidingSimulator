@@ -21,11 +21,16 @@ namespace ParaglidingSim
 
         [Header("Renk (Ozone renk referansı: Zone 1 / Zone 2)")]
         [Tooltip("Zone 1 harf kodu: R O U Y H X I B A P W G L T")]
-        public string zone1 = OzoneColours.StandardZone1;
+        // Renk ve yazı seçenekleri sahneye kaydedilmez: Unity editöründe açık duran sahne eski değerleri
+        // hafızasında tutar ve koddaki varsayılanı ezer. Kaydedilmeyince her açılışta buradaki değer geçerlidir.
+        [System.NonSerialized] public string zone1 = OzoneColours.StandardZone1;
         [Tooltip("Zone 2 harf kodu: R O U Y H I A W L")]
-        public string zone2 = OzoneColours.StandardZone2;
+        [System.NonSerialized] public string zone2 = OzoneColours.StandardZone2;
         [Tooltip("Açıksa alt yüzey beyaz, kapalıysa üst yüzeyle aynı bölge renklerinde çizilir")]
-        public bool whiteLowerSurface = false;
+        [System.NonSerialized] public bool whiteLowerSurface = true;
+        [Tooltip("Sağ / sol uçtaki yazıyı 180° çevirir (ayna görüntüsü olmaz)")]
+        [System.NonSerialized] public bool flipRightText = false;
+        [System.NonSerialized] public bool flipLeftText = false;
         [Tooltip("Kask rengi kodu: R O Y G B W A K")]
         public string helmet = "R";
         [Tooltip("Yedek paraşüt rengi kodu: Y O W R L G")]
@@ -71,7 +76,8 @@ namespace ParaglidingSim
         const int SubLower1 = 2;
         const int SubLower2 = 3;
         const int SubInlet = 4;
-        const int CanopySubCount = 5;
+        const int SubLogo = 5;         // alt yüzeydeki yazı ve amblem
+        const int CanopySubCount = 6;
         /// <summary>Zone 1 / Zone 2 sınırının veter oranı (hücum kenarından).</summary>
         const float ZoneSplit = 0.50f;
 
@@ -156,6 +162,7 @@ namespace ParaglidingSim
                 h = h * 31 + (zone1 != null ? zone1.GetHashCode() : 0);
                 h = h * 31 + (zone2 != null ? zone2.GetHashCode() : 0);
                 h = h * 31 + (whiteLowerSurface ? 1 : 0);
+                h = h * 31 + (flipRightText ? 2 : 0) + (flipLeftText ? 4 : 0);
                 h = h * 31 + (helmet != null ? helmet.GetHashCode() : 0);
                 h = h * 31 + Mathf.RoundToInt(leftBrake * 500f);
                 h = h * 31 + Mathf.RoundToInt(rightBrake * 500f);
@@ -367,6 +374,83 @@ namespace ParaglidingSim
             m.SetShaderPassEnabled("ShadowCaster", false);
             m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
             SetColor(m, c);
+        }
+
+        static void SetTex(Material m, Texture t)
+        {
+            if (m == null) return;
+            if (m.HasProperty("_BaseMap")) m.SetTexture("_BaseMap", t);
+            if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", t);
+        }
+
+        // Enzo 3 deseni: renk sınırının veter oranı (hücum kenarından), yarı açıklık oranına göre.
+        // Sınırın önü (hücum kenarı tarafı) Zone 1, arkası Zone 2 rengidir. Tam ortada Zone 2 rengi sivri bir
+        // V ile hücum kenarına doğru iner; iki yanında Zone 1 veterin yarısını biraz geçen düz bir omuz
+        // yapar; yarı açıklığın ~%57'sinde firar kenarına ve uca doğru uzanan tek bir sivri boynuz vardır;
+        // boynuzdan sonra Zone 1 hücum kenarı boyunca incelerek uca kadar sürer.
+        static readonly float[] PatternEta =
+            { 0f, 0.012f, 0.03f, 0.06f, 0.10f, 0.16f, 0.25f, 0.35f, 0.44f, 0.50f, 0.54f, 0.565f, 0.578f, 0.592f, 0.62f, 0.70f, 0.80f, 0.90f, 1f };
+        static readonly float[] PatternU =
+            { 0.20f, 0.33f, 0.44f, 0.52f, 0.57f, 0.60f, 0.60f, 0.58f, 0.57f, 0.60f, 0.67f, 0.74f, 0.80f, 0.50f, 0.42f, 0.34f, 0.26f, 0.18f, 0.10f };
+
+        static float PatternSplit(float eta)
+        {
+            eta = Mathf.Clamp01(eta);
+            for (int i = 1; i < PatternEta.Length; i++)
+                if (eta <= PatternEta[i])
+                    return Mathf.Lerp(PatternU[i - 1], PatternU[i], (eta - PatternEta[i - 1]) / (PatternEta[i] - PatternEta[i - 1]));
+            return 0.10f;
+        }
+
+        readonly Texture2D[] _patternTex = new Texture2D[2];
+        readonly Color[] _patternC1 = new Color[2], _patternC2 = new Color[2];
+
+        /// <summary>
+        /// Desen dokusu. lower = false: üst yüzey, tam renk. lower = true: beyaz alt yüzey; kumaş incedir ve
+        /// hafif saydamdır, üst yüzeyin deseni içinden soluk bir gölge gibi görünür. Hücum kenarı şeridi ve
+        /// kanat uçları alt yüzeyde de üst yüzeyin rengindedir (kumaş hücum kenarından alta döner).
+        /// </summary>
+        Texture2D PatternTexture(Color c1, Color c2, bool lower)
+        {
+            int slot = lower ? 1 : 0;
+            if (_patternTex[slot] != null && _patternC1[slot] == c1 && _patternC2[slot] == c2) return _patternTex[slot];
+            const int w = 1024, h = 256;
+            if (_patternTex[slot] == null)
+            {
+                Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, true);
+                tex.name = lower ? "WingPatternLower" : "WingPattern";
+                tex.wrapMode = TextureWrapMode.Clamp;
+                tex.anisoLevel = 4;
+                tex.hideFlags = HideFlags.HideAndDontSave;
+                _patternTex[slot] = tex;
+            }
+            Color white = new Color(0.96f, 0.96f, 0.95f);
+            Color32[] pix = new Color32[w * h];
+            for (int x = 0; x < w; x++)
+            {
+                float eta = Mathf.Abs(2f * (x + 0.5f) / w - 1f);
+                float split = PatternSplit(eta);
+                float tip = Mathf.Clamp01((eta - 0.955f) / 0.012f);            // uç: renkli
+                for (int y = 0; y < h; y++)
+                {
+                    float u = (y + 0.5f) / h;
+                    float k = Mathf.Clamp01((u - split) * h * 0.5f + 0.5f);      // sınırda bir piksellik yumuşak geçiş
+                    Color c = Color.Lerp(c1, c2, k);
+                    if (lower)
+                    {
+                        float band = Mathf.Clamp01((0.055f - u) / 0.012f);        // hücum kenarı şeridi: renkli
+                        // İçinden görünen desen: firar kenarına doğru (kumaşlar birbirine yaklaşır) biraz artar.
+                        float show = 0.14f + 0.10f * u;
+                        c = Color.Lerp(Color.Lerp(white, c, show), c, Mathf.Max(band, tip));
+                    }
+                    pix[y * w + x] = c;
+                }
+            }
+            _patternTex[slot].SetPixels32(pix);
+            _patternTex[slot].Apply(true);
+            _patternC1[slot] = c1;
+            _patternC2[slot] = c2;
+            return _patternTex[slot];
         }
 
         static void SetColor(Material m, Color c)
@@ -705,13 +789,21 @@ namespace ParaglidingSim
             Color white = new Color(0.95f, 0.95f, 0.95f);
             if (_canopyMats != null)
             {
-                SetColor(_canopyMats[SubZone1], c1);
-                SetColor(_canopyMats[SubZone2], c2);
-                SetColor(_canopyMats[SubLower1], whiteLowerSurface ? white : c1);
-                SetColor(_canopyMats[SubLower2], whiteLowerSurface ? white : c2);
+                // Renk sınırı düz bir çizgi değildir: Enzo 3 deseni (sivri boynuzlu dalga) dokuyla çizilir.
+                Texture2D pattern = PatternTexture(c1, c2, false);
+                Texture2D lowPattern = whiteLowerSurface ? PatternTexture(c1, c2, true) : pattern;
+                Color full = Color.white;
+                SetTex(_canopyMats[SubZone1], pattern); SetColor(_canopyMats[SubZone1], full);
+                SetTex(_canopyMats[SubZone2], pattern); SetColor(_canopyMats[SubZone2], full);
+                SetTex(_canopyMats[SubLower1], lowPattern); SetColor(_canopyMats[SubLower1], full);
+                SetTex(_canopyMats[SubLower2], lowPattern); SetColor(_canopyMats[SubLower2], full);
                 // Hücre ağzı bir boşluktur: içeriden kanat kumaşının gölgede kalan iç yüzü görünür.
                 Color inner = whiteLowerSurface ? white : c1;
                 SetColor(_canopyMats[SubInlet], new Color(inner.r * 0.55f, inner.g * 0.55f, inner.b * 0.55f, 1f));
+                // Yazı ve amblem: beyaz / açık renkli alt yüzeyde siyah, koyu / canlı renkte beyaz.
+                Color lowA = whiteLowerSurface ? white : c1, lowB = whiteLowerSurface ? white : c2;
+                float lum = 0.5f * (0.299f * (lowA.r + lowB.r) + 0.587f * (lowA.g + lowB.g) + 0.114f * (lowA.b + lowB.b));
+                SetColor(_canopyMats[SubLogo], lum > 0.62f ? new Color(0.04f, 0.04f, 0.05f) : new Color(0.97f, 0.97f, 0.97f));
             }
             SetColor(_helmetMat, OzoneColours.GetHelmet(helmet).color);
             if (_lineMats != null)
@@ -744,6 +836,9 @@ namespace ParaglidingSim
             int ring = nU + 1 + nL;
 
             Vector3[] verts = new Vector3[sections * ring + 2];
+            // Desen dokusu için: x = açıklık boyunca konum (0 sol uç, 1 sağ uç), y = veter oranı.
+            Vector2[] uvs = new Vector2[sections * ring + 2];
+            float halfSpanM = Mathf.Max(_geometry.halfSpan, 0.01f);
             List<int>[] tris = new List<int>[CanopySubCount];
             for (int i = 0; i < CanopySubCount; i++) tris[i] = new List<int>();
 
@@ -758,6 +853,10 @@ namespace ParaglidingSim
                               * (1f - Mathf.Clamp01(f.deflate));
 
                 int o = sec * ring;
+                float spanU = Mathf.Clamp01(0.5f + 0.5f * f.s / halfSpanM);
+                for (int i = 0; i < nU; i++) uvs[o + i] = new Vector2(spanU, UpperU[i]);
+                uvs[o + nU] = new Vector2(spanU, 0f);
+                for (int i = 0; i < nL; i++) uvs[o + nU + 1 + i] = new Vector2(spanU, LowerU[i]);
                 for (int i = 0; i < nU; i++)
                 {
                     float u = UpperU[i];
@@ -824,15 +923,300 @@ namespace ParaglidingSim
             // Uç kapakları
             int capL = sections * ring;
             int capR = capL + 1;
+            uvs[capL] = new Vector2(0f, 0.5f);
+            uvs[capR] = new Vector2(1f, 0.5f);
             AddCap(verts, tris[SubLower1], 0, ring, capL, -1f);
             AddCap(verts, tris[SubLower1], (sections - 1) * ring, ring, capR, 1f);
 
+            // Alt yüzeydeki yazılar: kumaşın o anki biçimine oturur, kapanmada onunla birlikte buruşur.
+            {
+                if (_decalV == null) _decalV = new List<Vector3>(2048);
+                _decalV.Clear();
+                BuildDecals(_decalV, tris[SubLogo], verts.Length);
+                if (_decalV.Count > 0)
+                {
+                    Vector3[] all = new Vector3[verts.Length + _decalV.Count];
+                    verts.CopyTo(all, 0);
+                    _decalV.CopyTo(all, verts.Length);
+                    verts = all;
+                    Vector2[] allUv = new Vector2[verts.Length];
+                    uvs.CopyTo(allUv, 0);
+                    uvs = allUv;
+                }
+            }
+
             _canopyMesh.Clear();
             _canopyMesh.vertices = verts;
+            _canopyMesh.uv = uvs;
             _canopyMesh.subMeshCount = CanopySubCount;
             for (int i = 0; i < CanopySubCount; i++) _canopyMesh.SetTriangles(tris[i], i);
             _canopyMesh.RecalculateNormals();
             _canopyMesh.RecalculateBounds();
+        }
+
+        // ------------------------------------------------------------------ kanat yazıları
+
+        List<Vector3> _decalV;
+
+        // Harfler sivri uçlu "bıçak" darbelerinden oluşur (Enzo 3 logosundaki hat tarzı): her darbe bir
+        // eğridir (başlangıç, kontrol, bitiş noktası) ve iki ucunda sıfıra inen bir kalınlığı vardır.
+        // Değerler: x0, y0, xk, yk, x1, y1, kalınlık (harf yüksekliğinin oranı). Harf kutusu 0..1.
+        static readonly Dictionary<char, float[][]> BladeGlyphs = new Dictionary<char, float[][]>
+        {
+            // E: sağ üstten sola doğru inen uzun kavis, sol uçtan sağa süpüren alt kol, kısa orta çizgi.
+            { 'E', new[] { new[] { 1.05f, 0.95f, 0.35f, 0.98f, -0.05f, 0.30f, 0.16f },
+                           new[] { -0.05f, 0.32f, 0.30f, 0.02f, 1.00f, 0.05f, 0.13f },
+                           new[] { 0.25f, 0.55f, 0.55f, 0.60f, 0.85f, 0.56f, 0.11f } } },
+            // N: sol gövde, soldan taşan uçla başlayan çapraz, harfin üstüne taşan sivri sağ gövde.
+            { 'N', new[] { new[] { 0.05f, 0.00f, 0.12f, 0.50f, 0.20f, 0.95f, 0.14f },
+                           new[] { -0.05f, 0.92f, 0.40f, 0.75f, 0.72f, 0.00f, 0.17f },
+                           new[] { 0.70f, 0.00f, 0.80f, 0.60f, 0.98f, 1.25f, 0.14f } } },
+            // Z: soldan taşan üst kol, çapraz, sağa uzun süpüren alt kol.
+            { 'Z', new[] { new[] { -0.05f, 0.82f, 0.45f, 1.00f, 1.00f, 0.98f, 0.14f },
+                           new[] { 1.00f, 0.98f, 0.55f, 0.55f, 0.12f, 0.05f, 0.17f },
+                           new[] { 0.10f, 0.08f, 0.60f, -0.02f, 1.25f, 0.10f, 0.14f } } },
+            { 'O', new[] { new[] { 0.50f, 1.00f, -0.15f, 0.50f, 0.50f, 0.00f, 0.17f },
+                           new[] { 0.50f, 1.00f, 1.15f, 0.50f, 0.50f, 0.00f, 0.17f } } },
+            // 3: düz üst kol, içe kırılan köşe, sola doğru sivrilen büyük alt kavis.
+            { '3', new[] { new[] { 0.00f, 0.98f, 0.55f, 1.08f, 0.95f, 0.95f, 0.12f },
+                           new[] { 0.95f, 0.95f, 0.75f, 0.70f, 0.40f, 0.55f, 0.14f },
+                           new[] { 0.40f, 0.55f, 1.30f, 0.45f, -0.05f, 0.00f, 0.17f } } },
+        };
+
+        // Ozone yazı markası ("OZONE"): geniş, eşit kalınlıkta, küt uçlu harfler (yazı düzleminde sağa yatırılır).
+        static readonly Dictionary<char, float[][]> WordGlyphs = new Dictionary<char, float[][]>
+        {
+            { 'O', new[] { new[] { 0.50f, 0.90f, -0.22f, 0.90f, 0.06f, 0.50f, 0.20f, 3f },
+                           new[] { 0.06f, 0.50f, -0.22f, 0.10f, 0.50f, 0.10f, 0.20f, 3f },
+                           new[] { 0.50f, 0.10f, 1.22f, 0.10f, 0.94f, 0.50f, 0.20f, 3f },
+                           new[] { 0.94f, 0.50f, 1.22f, 0.90f, 0.50f, 0.90f, 0.20f, 3f } } },
+            { 'Z', new[] { new[] { 0.00f, 0.90f, 0.50f, 0.90f, 1.00f, 0.90f, 0.20f, 3f },
+                           new[] { 1.00f, 0.90f, 0.50f, 0.50f, 0.00f, 0.10f, 0.20f, 3f },
+                           new[] { 0.00f, 0.10f, 0.50f, 0.10f, 1.00f, 0.10f, 0.20f, 3f } } },
+            { 'N', new[] { new[] { 0.06f, 0.00f, 0.06f, 0.50f, 0.06f, 1.00f, 0.20f, 3f },
+                           new[] { 0.06f, 1.00f, 0.50f, 0.50f, 0.94f, 0.00f, 0.20f, 3f },
+                           new[] { 0.94f, 0.00f, 0.94f, 0.50f, 0.94f, 1.00f, 0.20f, 3f } } },
+            { 'E', new[] { new[] { 0.06f, 0.00f, 0.06f, 0.50f, 0.06f, 1.00f, 0.20f, 3f },
+                           new[] { 0.06f, 0.90f, 0.50f, 0.90f, 1.00f, 0.90f, 0.20f, 3f },
+                           new[] { 0.06f, 0.50f, 0.45f, 0.50f, 0.85f, 0.50f, 0.20f, 3f },
+                           new[] { 0.06f, 0.10f, 0.50f, 0.10f, 1.00f, 0.10f, 0.20f, 3f } } },
+        };
+
+        // Ozone amblemi: yatık oval halka (sol alt ve sağ üst yanı kalın, araları ince) ve içinde, uçları
+        // halkaya karışan Z. Kutu 0..1. Sekizinci değer uç biçimi: 0 iki ucu sivri, 1 başı küt, 2 sonu küt,
+        // 3 iki ucu küt (kütler komşu darbeyle birleşir).
+        static readonly float[][] OzoneEmblem =
+        {
+            new[] { 0.28f, 0.95f, 0.02f, 0.92f, 0.02f, 0.48f, 0.20f, 2f },     // halka: sol üst
+            new[] { 0.02f, 0.48f, 0.02f, 0.03f, 0.72f, 0.05f, 0.20f, 1f },     // halka: sol alt, alta doğru incelir
+            new[] { 0.72f, 0.05f, 0.98f, 0.08f, 0.98f, 0.52f, 0.20f, 2f },     // halka: sağ alt
+            new[] { 0.98f, 0.52f, 0.98f, 0.97f, 0.28f, 0.95f, 0.20f, 1f },     // halka: sağ üst, üste doğru incelir
+            new[] { 0.20f, 0.76f, 0.55f, 0.84f, 0.90f, 0.86f, 0.12f, 2f },     // Z: üst kol
+            new[] { 0.90f, 0.86f, 0.50f, 0.50f, 0.10f, 0.14f, 0.15f, 3f },     // Z: çapraz
+            new[] { 0.10f, 0.14f, 0.45f, 0.16f, 0.80f, 0.24f, 0.12f, 1f },     // Z: alt kol
+        };
+
+        /// <summary>
+        /// Alt yüzeyde, açıklık boyunca s (m, sol -, sağ +) ve veter oranı u noktasının hemen dışındaki nokta.
+        /// outward: yüzeyden dışarı (üst yüzeyden uzağa) doğru birim yön.
+        /// </summary>
+        Vector3 LowerSkin(float s, float u, float lift, out Vector3 outward)
+        {
+            RibFrame[] ribs = _geometry.ribs;
+            int lo = 0, hi = ribs.Length - 1;
+            while (hi - lo > 1)
+            {
+                int mid = (lo + hi) >> 1;
+                if (ribs[mid].s <= s) lo = mid; else hi = mid;
+            }
+            float span = ribs[hi].s - ribs[lo].s;
+            RibFrame f = RibFrame.Lerp(ribs[lo], ribs[hi], span > 1e-5f ? Mathf.Clamp01((s - ribs[lo].s) / span) : 0f);
+            float ul = Mathf.Clamp(u, 0.02f, 0.98f), vl = WingAirfoil.Lower(ul, f.inletOpen);
+            float uu = ul, vu = WingAirfoil.Upper(ul);
+            WingAirfoil.ApplyFlap(ref ul, ref vl, f.brakeDeg);
+            WingAirfoil.ApplyCollapse(ref ul, ref vl, f.foldU, f.foldAng, f.deflate);
+            WingAirfoil.ApplyFlap(ref uu, ref vu, f.brakeDeg);
+            WingAirfoil.ApplyCollapse(ref uu, ref vu, f.foldU, f.foldAng, f.deflate);
+            Vector3 pl = f.Point(ul, vl), pu = f.Point(uu, vu);
+            outward = pl - pu;
+            float m = outward.magnitude;
+            outward = m > 1e-4f ? outward / m : Vector3.down;
+            return pl + outward * lift;
+        }
+
+        float ChordAt(float s)
+        {
+            RibFrame[] ribs = _geometry.ribs;
+            int lo = 0, hi = ribs.Length - 1;
+            while (hi - lo > 1)
+            {
+                int mid = (lo + hi) >> 1;
+                if (ribs[mid].s <= s) lo = mid; else hi = mid;
+            }
+            float span = ribs[hi].s - ribs[lo].s;
+            return Mathf.Lerp(ribs[lo].chord, ribs[hi].chord, span > 1e-5f ? Mathf.Clamp01((s - ribs[lo].s) / span) : 0f);
+        }
+
+        /// <summary>
+        /// Bıçak darbelerini bir yüzeye işler. Darbe noktaları önce metre cinsinden düz bir yazı düzlemine
+        /// (a: yazı yönü, b: harfin üstü) yerleşir, map bu düzlemi kanat yüzeyine taşır. İki yüzü de çizilir.
+        /// </summary>
+        static void AddBlades(List<Vector3> v, List<int> t, int baseIndex, float[][] strokes,
+            float ox, float gw, float gh, System.Func<float, float, Vector3> map)
+        {
+            const int seg = 9;
+            for (int si = 0; si < strokes.Length; si++)
+            {
+                float[] k = strokes[si];
+                int first = baseIndex + v.Count;
+                for (int i = 0; i <= seg; i++)
+                {
+                    float q = i / (float)seg, iq = 1f - q;
+                    float px = ox + gw * (iq * iq * k[0] + 2f * iq * q * k[2] + q * q * k[4]);
+                    float py = gh * (iq * iq * k[1] + 2f * iq * q * k[3] + q * q * k[5]);
+                    float tx = gw * (2f * iq * (k[2] - k[0]) + 2f * q * (k[4] - k[2]));
+                    float ty = gh * (2f * iq * (k[3] - k[1]) + 2f * q * (k[5] - k[3]));
+                    float tl = Mathf.Sqrt(tx * tx + ty * ty);
+                    if (tl < 1e-6f) { tx = 1f; ty = 0f; tl = 1f; }
+                    int cap = k.Length > 7 ? (int)k[7] : 0;
+                    float qq = cap == 3 ? 0.5f : cap == 1 ? 0.5f + 0.5f * q : cap == 2 ? 0.5f * q : q;
+                    float hw = 0.5f * k[6] * gh * Mathf.Pow(Mathf.Max(0f, Mathf.Sin(Mathf.PI * qq)), 0.7f);   // sin(pi) tam 0 değil, eksi çıkabilir: üs NaN verir
+                    float nx = -ty / tl * hw, ny = tx / tl * hw;
+                    v.Add(map(px + nx, py + ny));
+                    v.Add(map(px - nx, py - ny));
+                }
+                // Arka yüz ayrı köşelerle çizilir: aynı köşeleri iki sarım yönünde kullanmak normalleri
+                // sıfırlar ve yüzey ışıkta parlayıp kararır.
+                int back = baseIndex + v.Count;
+                int count = 2 * (seg + 1);
+                for (int i = 0; i < count; i++) v.Add(v[first - baseIndex + i]);
+                for (int i = 0; i < seg; i++)
+                {
+                    int a = first + 2 * i, b = a + 1, c = a + 2, d = a + 3;
+                    t.Add(a); t.Add(b); t.Add(c); t.Add(b); t.Add(d); t.Add(c);
+                    a = back + 2 * i; b = a + 1; c = a + 2; d = a + 3;
+                    t.Add(a); t.Add(c); t.Add(b); t.Add(b); t.Add(c); t.Add(d);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Alt yüzeydeki yazılar. Her iki uçta veter boyunca (90° dönük) "ENZO 3": harflerin üstü kanat
+        /// ucuna bakar (sağ uçta ENZO 3, sol uçta OZONE). Ortada, hücum kenarının hemen gerisinde Ozone amblemi. Yazı yönü her yerde
+        /// alttan bakana düz (ayna görüntüsü olmadan) okunacak şekilde seçilir.
+        /// </summary>
+        void BuildDecals(List<Vector3> v, List<int> t, int baseIndex)
+        {
+            if (_geometry == null || _geometry.ribs == null || _geometry.ribs.Length < 4) return;
+            const float lift = 0.022f;
+            float half = _geometry.halfSpan;
+            // Harfler geniş ve sağa yatıktır; süslü uçlar komşu harfin üstüne taşar (logodaki gibi).
+            const float advance = 1.25f, glyphW = 1.15f, tall = 1.0f, shear = 0.30f;
+
+            for (int sd = -1; sd <= 1; sd += 2)
+            {
+                // Gerçek kanattaki gibi: pilotun sağ ucunda "ENZO 3"; sol ucunda başında küçük amblemiyle
+                // Ozone yazı markası.
+                // Uçuştaki kanadın alttan fotoğrafına göre: pilotun sağ ucunda ENZO 3, sol ucunda başında
+                // amblemiyle Ozone yazısı. İkisi de hücum kenarından firar kenarına doğru okunur.
+                bool word = sd < 0;
+                string text = word ? "OZONE" : "ENZO 3";
+                const float emblemW = 2.0f, wordStart = 2.4f, wordAdvance = 1.2f, wordGlyphW = 1.0f;
+                float unitsWide = 0f;
+                for (int i = 0; i < text.Length; i++) unitsWide += text[i] == ' ' ? 0.5f : advance;
+                unitsWide -= advance - glyphW;
+                if (word) unitsWide = wordStart + (text.Length - 1) * wordAdvance + wordGlyphW;
+                float sC = sd * 0.80f * half;
+                float chord = ChordAt(sC);
+                float length = 0.72f * chord;                // yazının boyu: fotoğraftaki gibi veterin çoğunu kaplar
+                float unit = length / unitsWide;             // bir harf kutusunun eni (m)
+                float height = unit * tall;
+                int side = sd;
+                // Harf üstünün baktığı yön (+ = pilotun sağı). Çevirme seçeneği yazıyı 180° döndürür.
+                // Harflerin üstü iki uçta da pilotun soluna bakar: sağ uçta kanat ortasına, sol uçta kanat ucuna.
+                // Harflerin üstü iki uçta da kanat ortasına bakar. Düz okunan yazıda bu, yönü belirler: sağ uçta
+                // ENZO 3 hücum kenarından başlar ("3" arkada); sol uçta amblem arkada, yazı öne doğru okunur.
+                float top = -sd * ((sd > 0 ? flipRightText : flipLeftText) ? -1f : 1f);
+                // Yön denemesi: alttan bakana düz (ayna görüntüsü olmadan) okunmalı. Kamera için sağ x üst =
+                // ileri (bakış yönü) olduğundan, yazı yönü x harf üstü bakandan UZAĞA (yüzeyin içine) dönük
+                // olmalıdır; dışarı dönükse yazı ayna görüntüsüdür ve yön çevrilir.
+                float dir = 1f;
+                {
+                    Vector3 o0, o1;
+                    Vector3 p0 = LowerSkin(sC, 0.5f, lift, out o0);
+                    Vector3 pa = LowerSkin(sC, 0.5f + 0.1f, lift, out o1);
+                    Vector3 pb = LowerSkin(sC + top * 0.2f, 0.5f, lift, out o1);
+                    if (Vector3.Dot(Vector3.Cross(pa - p0, pb - p0), o0) > 0f) dir = -1f;
+                }
+                float dirA = dir;
+                System.Func<float, float, Vector3> map = (am, bm) =>
+                {
+                    Vector3 o;
+                    float sheared = am + shear * (bm - 0.5f * height);       // eğik (italik) yazı
+                    // Harflerin üstü iki uçta da aynı yöne (pilotun sağına) bakar: iki yazı da aynı yönde,
+                    // firar kenarından hücum kenarına doğru okunur; soldaki baş aşağı durmaz.
+                    return LowerSkin(sC + top * (bm - 0.5f * height), 0.5f + dirA * (sheared - 0.5f * length) / chord, lift, out o);
+                };
+                float x = 0f;
+                if (word)
+                {
+                    AddBlades(v, t, baseIndex, OzoneEmblem, 0f, emblemW * unit, 0.9f * unit, map);
+                    x = wordStart;
+                    for (int i = 0; i < text.Length; i++)
+                    {
+                        float[][] ws;
+                        if (WordGlyphs.TryGetValue(text[i], out ws))
+                            AddBlades(v, t, baseIndex, ws, x * unit, wordGlyphW * unit, 0.8f * unit, map);
+                        x += wordAdvance;
+                    }
+                    continue;
+                }
+                for (int i = 0; i < text.Length; i++)
+                {
+                    float[][] strokes;
+                    if (BladeGlyphs.TryGetValue(text[i], out strokes))
+                        AddBlades(v, t, baseIndex, strokes, x * unit, glyphW * unit, height, map);
+                    x += text[i] == ' ' ? 0.5f : advance;
+                }
+            }
+
+            // Ortada Ozone logosu: önde (hücum kenarı tarafında) oval amblem, arkasında küçük "OZONE" yazısı.
+            // Logonun üstü hücum kenarına bakar (yazı amblemin altında kalır, gerçek kanattaki gibi).
+            {
+                float chord = ChordAt(0f);
+                float width = 0.26f * chord, height = width / 2.3f;   // gerçek kanattaki gibi küçük
+                const float wAdvance = 1.2f, wGlyph = 1.0f;
+                float wUnit = width / (4f * wAdvance + wGlyph);
+                float wordH = 0.8f * wUnit, gap = 0.45f * wUnit;
+                float dir = 1f;
+                Vector3 o0, o1;
+                Vector3 p0 = LowerSkin(0f, 0.20f, lift, out o0);
+                Vector3 pa = LowerSkin(0.2f, 0.20f, lift, out o1);
+                Vector3 pb = LowerSkin(0f, 0.12f, lift, out o1);
+                const float u0 = 0.13f;                     // logonun ön kenarı: hücum kenarından biraz geride
+                float total = wordH + gap + height;
+                if (Vector3.Dot(Vector3.Cross(pa - p0, pb - p0), o0) > 0f) dir = -1f;
+                float dirA = dir;
+                System.Func<float, float, Vector3> wordMap = (am, bm) =>
+                {
+                    Vector3 o;
+                    float sheared = am + 0.30f * (bm - 0.5f * wordH);
+                    return LowerSkin(dirA * (sheared - 0.5f * width), u0 + (total - bm) / chord, lift, out o);
+                };
+                System.Func<float, float, Vector3> map = (am, bm) =>
+                {
+                    Vector3 o;
+                    return LowerSkin(dirA * (am - 0.5f * width), u0 + (total - (wordH + gap + bm)) / chord, lift, out o);
+                };
+                const string word = "OZONE";
+                for (int i = 0; i < word.Length; i++)
+                {
+                    float[][] ws;
+                    if (WordGlyphs.TryGetValue(word[i], out ws))
+                        AddBlades(v, t, baseIndex, ws, i * wAdvance * wUnit, wGlyph * wUnit, wordH, wordMap);
+                }
+                AddBlades(v, t, baseIndex, OzoneEmblem, 0f, width, height, map);
+            }
         }
 
         static float BalloonShape(float u)

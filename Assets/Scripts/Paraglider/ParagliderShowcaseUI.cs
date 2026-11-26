@@ -653,6 +653,14 @@ namespace ParaglidingSim
             AirModel.Gustiness = Mathf.Round(GUILayout.HorizontalSlider(AirModel.Gustiness, 0f, 1f, GUILayout.Height(18f)) * 20f) / 20f;
             GUILayout.Label("%" + (AirModel.Gustiness * 100f).ToString("F0"), _text, GUILayout.Width(52f));
             GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(L.T("Hava durumu"), _text, GUILayout.Width(86f));
+            AirModel.Weather = Mathf.Round(GUILayout.HorizontalSlider(AirModel.Weather, 0f, 1f, GUILayout.Height(18f)) * 20f) / 20f;
+            GUILayout.Label(L.T(AirModel.Weather < 0.15f ? "Açık" : AirModel.Weather < 0.40f ? "Kümülüs" : AirModel.Weather < 0.65f ? "Gelişen"
+                : AirModel.Weather < 0.90f ? "CB" : "Fırtına"), _text, GUILayout.Width(52f));
+            GUILayout.EndHorizontal();
+            if (AirModel.Weather >= 0.65f)
+                GUILayout.Label(L.T("CB: tabanına yaklaşma, bulut içine çeker; altında çisenti ve sert darbe."), _warn);
             // Yalnızca uyarı gerektiğinde yazı çıkar.
             // Sürgü aynı zamanda zorluktur: %50'den itibaren kapanma olur, yükseldikçe büyür ve açmak güçleşir.
             if (AirModel.Intensity > 0.9f)
@@ -712,8 +720,10 @@ namespace ParaglidingSim
             AirModel.WindKmh = 12f;
             AirModel.Gustiness = 0.4f;
             AirModel.Intensity = 0.5f;
+            AirModel.Weather = 0.25f;
             AirModel.ShowThermals = true;
             AirModel.VarioSound = true;
+            AirModel.WindSound = true;
             SimEnvironment.StartHeightAboveGround = SimEnvironment.DefaultStartHeight;
             if (_sim != null) _sim.response = 1f;
             _wing.SetSize(Enzo3Size.M);
@@ -722,7 +732,9 @@ namespace ParaglidingSim
             _wing.zone2 = OzoneColours.StandardZone2;
             _wing.helmet = "R";
             _wing.reserveColour = OzoneColours.DefaultReserve;
-            _wing.whiteLowerSurface = false;
+            _wing.whiteLowerSurface = true;
+            _wing.flipRightText = false;
+            _wing.flipLeftText = false;
             _wing.showLines = true;
             _wing.showPilot = true;
             if (_sim == null || !_sim.running)
@@ -958,11 +970,14 @@ namespace ParaglidingSim
                 Mathf.FloorToInt(AirModel.TimeOfDay).ToString("00") + ":" + Mathf.FloorToInt((AirModel.TimeOfDay % 1f) * 60f).ToString("00"));
             Row(L.T("Termik gücü"), "%" + (AirModel.SolarFactor * 100f).ToString("F0") + L.T("   bulut tabanı ") + (AirModel.CloudBase + SimEnvironment.SeaLevelM).ToString("F0") + " m");
             AirModel.VarioSound = GUILayout.Toggle(AirModel.VarioSound, L.T(" Vario sesi"));
+            AirModel.WindSound = GUILayout.Toggle(AirModel.WindSound, L.T(" Rüzgâr sesi"));
             if (!string.IsNullOrEmpty(Atmosphere.SourceReport)) GUILayout.Label(Atmosphere.SourceReport, _small);
             GUILayout.Space(6f);
             _wing.showLines = GUILayout.Toggle(_wing.showLines, L.T(" Hatları göster"));
             _wing.showPilot = GUILayout.Toggle(_wing.showPilot, L.T(" Pilotu göster"));
             _wing.whiteLowerSurface = GUILayout.Toggle(_wing.whiteLowerSurface, L.T(" Alt yüzey beyaz"));
+            _wing.flipRightText = GUILayout.Toggle(_wing.flipRightText, L.T(" Sağ uç yazısını çevir"));
+            _wing.flipLeftText = GUILayout.Toggle(_wing.flipLeftText, L.T(" Sol uç yazısını çevir"));
             GUILayout.Label(L.T("Fare: sol tuş = kaydır, sağ tuş = döndür, tekerlek = yakınlaş"), _small);
             GUILayout.EndVertical();
             if (Event.current.type == EventType.Repaint) _propsRect = GUILayoutUtility.GetLastRect();

@@ -610,7 +610,7 @@ namespace ParaglidingSim
             float fo = Mathf.PerlinNoise(x * 0.0022f + 77f, z * 0.0022f + 41f)
                        + 0.35f * Mathf.PerlinNoise(x * 0.011f, z * 0.011f);
             float shade = Mathf.Clamp01(0.5f + 1.5f * northness);
-            return Step(0.62f, 0.78f, fo + 0.18f * shade) * Step(0.03f, 0.10f, slope + 0.04f) * (1f - Step(380f, 560f, h));
+            return Step(0.57f, 0.63f, fo + 0.18f * shade) * Step(0.03f, 0.10f, slope + 0.04f) * (1f - Step(380f, 560f, h));
         }
 
         /// <summary>Bir noktadaki orman yoğunluğu 0..1 (yükseklik ve eğimi kendisi hesaplar).</summary>
@@ -990,7 +990,7 @@ namespace ParaglidingSim
 
             // ---- Ağaçlar ve kayalar ----
             int treeCount = 0, rockCount = 0;
-            for (int i = 0; i < 90000 && (treeCount < 9000 || rockCount < 2600); i++)
+            for (int i = 0; i < 130000 && (treeCount < 13000 || rockCount < 2600); i++)
             {
                 float x = (float)(rng.NextDouble() * 2.0 - 1.0) * (half + 300f);
                 float z = (float)(rng.NextDouble() * 2.0 - 1.0) * (half + 300f);
@@ -1025,9 +1025,9 @@ namespace ParaglidingSim
                     rockCount++;
                     continue;
                 }
-                if (treeCount >= 9000 || slope > 0.55f || h > 600f) continue;
+                if (treeCount >= 13000 || slope > 0.55f || h > 600f) continue;
                 // Ormanda sık, çayırda tek tük.
-                if (roll > 0.80 * forest + 0.012) continue;
+                if (roll > 0.92 * forest + 0.012) continue;
                 bool conifer = h > 300f || n.z > 0.18f ? rng.NextDouble() < 0.8 : rng.NextDouble() < 0.15;
                 if (shoreTree) conifer = false;
                 float th = conifer ? Mathf.Lerp(7f, 24f, (float)rng.NextDouble()) : Mathf.Lerp(4f, 16f, (float)rng.NextDouble());
@@ -1186,17 +1186,17 @@ namespace ParaglidingSim
             float half = TerrainSize * 0.5f;
             float px = TerrainSize / size;
             Color32[] pix = new Color32[size * size];
-            Color meadow = new Color(0.38f, 0.45f, 0.19f);       // zeytin yeşili çayır
-            Color meadowDry = new Color(0.64f, 0.52f, 0.25f);    // kuru bozkır: toprak sarısı
-            Color steppe = new Color(0.76f, 0.64f, 0.34f);       // sararmış altın rengi ot
+            Color meadow = new Color(0.46f, 0.54f, 0.22f);       // zeytin yeşili çayır
+            Color meadowDry = new Color(0.66f, 0.62f, 0.32f);    // kuru bozkır: toprak sarısı
+            Color steppe = new Color(0.74f, 0.68f, 0.38f);       // sararmış altın rengi ot
             Color ravine = new Color(0.50f, 0.43f, 0.36f);       // su yarıklarındaki çıplak, kahverengimsi kaya
             Color alpine = new Color(0.68f, 0.56f, 0.30f);       // yüksek çayır: toprak sarısı
-            Color earth = new Color(0.56f, 0.40f, 0.26f);        // çıplak toprak
-            Color forest = new Color(0.14f, 0.26f, 0.13f);
+            Color earth = new Color(0.70f, 0.40f, 0.27f);        // çıplak toprak
+            Color forest = new Color(0.12f, 0.25f, 0.10f);
             Color fieldA = new Color(0.72f, 0.66f, 0.42f);
-            Color fieldB = new Color(0.44f, 0.56f, 0.26f);
-            Color fieldC = new Color(0.58f, 0.44f, 0.29f);       // nadas: açık kahverengi
-            Color fieldPlowed = new Color(0.40f, 0.28f, 0.19f);  // sürülmüş toprak: koyu kahverengi
+            Color fieldB = new Color(0.42f, 0.58f, 0.24f);
+            Color fieldC = new Color(0.76f, 0.47f, 0.33f);       // nadas: açık kahverengi
+            Color fieldPlowed = new Color(0.62f, 0.33f, 0.22f);  // sürülmüş toprak: koyu kahverengi
             Color fieldD = new Color(0.80f, 0.76f, 0.58f);
             Color rock = new Color(0.52f, 0.47f, 0.41f);
             Color scree = new Color(0.63f, 0.61f, 0.57f);
@@ -1255,6 +1255,9 @@ namespace ParaglidingSim
                         f *= 0.90f + 0.20f * r2;
                         float amount = Step(0.20f, 0.13f, slope) * Step(0.30f, 0.38f, mask) * Step(330f, 260f, h);
                         c = Color.Lerp(c, f * border, 0.92f * amount);
+                        // Çit sıraları: bazı parsel sınırları boyunca koyu yeşil ağaç / çalı şeridi.
+                        if (Mathf.Max(fx, fz) > 0.455f && Mathf.PerlinNoise(jx * 3.1f + 9f, jz * 2.7f + 4f) > 0.42f)
+                            c = Color.Lerp(c, forest, 0.75f * amount);
                     }
 
                     // Köy içi: basılmış toprak, avlular; kenara doğru tarlalara karışır.
@@ -1267,7 +1270,7 @@ namespace ParaglidingSim
                     float fo = Mathf.PerlinNoise(x * 0.0022f + 77f, z * 0.0022f + 41f)
                                + 0.35f * Mathf.PerlinNoise(x * 0.011f, z * 0.011f);
                     float shade = Mathf.Clamp01(0.5f + 1.5f * n.z);             // +z = kuzeye bakan
-                    float forestAmount = Step(0.62f, 0.78f, fo + 0.18f * shade)
+                    float forestAmount = Step(0.57f, 0.63f, fo + 0.18f * shade)
                                          * Step(0.03f, 0.10f, slope + 0.04f)
                                          * (1f - Step(380f, 560f, h));
                     c = Color.Lerp(c, forest, forestAmount);

@@ -21,13 +21,13 @@ namespace ParaglidingSim
     /// <summary>
     /// flyozone.com Enzo 3 sayfasındaki renk seçenekleri (Kasım 2026'da okundu).
     /// Kanat iki bölgeden oluşur: Zone 1 (14 renk) ve Zone 2 (9 renk).
-    /// Standart renk: Gold Edition = Y/U. Harf kodları ve RGB değerleri siteden;
+    /// Varsayılan: kırmızı / sarı (R/Y). Harf kodları ve RGB değerleri siteden;
     /// Türkçe adlar açıklama amaçlıdır (site ad vermiyor).
     /// </summary>
     public static class OzoneColours
     {
-        public const string StandardZone1 = "Y";
-        public const string StandardZone2 = "U";
+        public const string StandardZone1 = "R";
+        public const string StandardZone2 = "Y";
 
         public static readonly OzoneColour[] Zone1 =
         {
