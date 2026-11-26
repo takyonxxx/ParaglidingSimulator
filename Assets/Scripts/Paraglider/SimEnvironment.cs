@@ -3,18 +3,29 @@ using UnityEngine;
 namespace ParaglidingSim
 {
     /// <summary>
-    /// Oyun başlarken doğal görünümlü bir ortam kurar: tepeli arazi, gökyüzü ayarı ve
-    /// kanadın yerden yüksekliği. Arazi (0,0) çevresinde düzdür ve y = 0'dadır.
+    /// Ortam: Fethiye - Ölüdeniz ve Babadağ. Arazi gerçek yükseklik verisinden kurulur (AWS "Terrain Tiles",
+    /// SRTM tabanlı, ~30 m çözünürlük; Assets/Resources/Paraglider/OludenizDem.bytes). Harita 12 x 12 km'dir,
+    /// merkezi 36.540° K, 29.150° D; +x doğu, +z kuzey, y = deniz seviyesinden yükseklik (m). Deniz y = 0'dadır;
+    /// verideki düz deniz yüzeyinin altına kıyıdan uzaklaştıkça derinleşen bir dip eklenmiştir.
+    /// Babadağ zirvesi (veride 1937 m) x = 2730, z = -1080; 1700 m kalkış pisti x = 1800, z = -90.
     /// </summary>
     public static class SimEnvironment
     {
         public const float TerrainSize = 12000f;
         public const int Grid = 400;
-        /// <summary>Arazinin sıfır seviyesinin (vadi tabanı) deniz seviyesinden yüksekliği (m).</summary>
-        public const float SeaLevelM = 1200f;
-        public const int TextureSize = 1024;
-        /// <summary>Başlangıç yüksekliği (yerden, m). Panelden 50-5000 m arasında ayarlanır.</summary>
-        public const float DefaultStartHeight = 750f;
+        /// <summary>Arazinin sıfır seviyesi deniz seviyesidir (gerçek yükseklik verisi).</summary>
+        public const float SeaLevelM = 0f;
+        public const float CentreLatDeg = 36.540f, CentreLonDeg = 29.150f;
+        /// <summary>Babadağ 1700 m kalkış pisti (veriden seçilen, 1700 m'deki en düz sırt noktası).</summary>
+        public static readonly Vector3 Takeoff1700 = new Vector3(1800f, 1711f, -90f);
+        /// <summary>Uçuşun başladığı yer: pistin 350 m önü (yokuş aşağı), kanat denize / vadiye dönük.</summary>
+        public const float StartX = 1581f, StartZ = 183f, StartHeadingDeg = 321f;
+        public const int TextureSize = 2048;       // pikseli ~6 m (1024'te ~12 m idi: yakından bulanıktı)
+        /// <summary>
+        /// Başlangıç yüksekliği (yerden, m). Varsayılan, pistin önünde 1700 m irtifaya denk gelir (zemin ~1595 m).
+        /// Panelden 50-5000 m arasında ayarlanır.
+        /// </summary>
+        public const float DefaultStartHeight = 110f;
         public static float StartHeightAboveGround = DefaultStartHeight;
         /// <summary>Açılıştaki kamera: tam arkadan, hafif yukarıdan, kanadın tamamı görünecek uzaklıkta.</summary>
         public const float DefaultCamYaw = 0f, DefaultCamPitch = 9f, DefaultCamDistance = 19f;
@@ -44,26 +55,37 @@ namespace ParaglidingSim
             return Lakes.Count > 0 ? ApplyLakes(x, z, h) : h;
         }
 
-        /// <summary>Göl havzaları ve baraj seti işlenmeden önceki ham arazi.</summary>
+        static float[] _dem;
+
+        static void LoadDem()
+        {
+            int n = Grid + 1;
+            _dem = new float[n * n];
+            TextAsset ta = Resources.Load<TextAsset>("Paraglider/OludenizDem");
+            if (ta == null || ta.bytes == null || ta.bytes.Length < n * n * 2)
+            {
+                Debug.LogError("Ölüdeniz yükseklik verisi bulunamadı (Resources/Paraglider/OludenizDem.bytes); arazi düz kalır.");
+                return;
+            }
+            byte[] raw = ta.bytes;
+            // 16 bit, küçük uçlu; değer = (yükseklik + 50 m) x 20  (5 cm adım).
+            for (int i = 0; i < _dem.Length; i++) _dem[i] = (raw[2 * i] | (raw[2 * i + 1] << 8)) / 20f - 50f;
+        }
+
+        /// <summary>Gerçek arazi: yükseklik haritasından iki yönlü doğrusal ara değer. Harita dışında kenar değeri.</summary>
         static float RawHeightAndGully(float x, float z, out float gully)
         {
-            float wx = x + 280f * (Mathf.PerlinNoise(x * 0.00045f + 101.3f, z * 0.00045f + 7.9f) - 0.5f);
-            float wz = z + 280f * (Mathf.PerlinNoise(x * 0.00045f + 33.1f, z * 0.00045f + 71.7f) - 0.5f);
-            float n1 = Mathf.PerlinNoise(wx * 0.00028f + 10.3f, wz * 0.00028f + 20.7f) - 0.5f;
-            float rr = 1f - Mathf.Abs(2f * Mathf.PerlinNoise(wx * 0.0011f + 3.1f, wz * 0.0011f + 7.7f) - 1f);
-            rr *= rr;
-            float n2 = Mathf.PerlinNoise(wx * 0.0030f + 50.1f, wz * 0.0030f + 70.9f) - 0.5f;
-            float h = 760f * n1 + 300f * rr * (0.35f + Mathf.Clamp01(n1 + 0.5f)) + 55f * n2;
-            // Su yarıkları: gürültünün sıfır çizgileri boyunca dar oluklar.
-            float g = 1f - Mathf.Abs(2f * Mathf.PerlinNoise(wx * 0.0052f + 5.5f, wz * 0.0052f + 9.1f) - 1f);
-            g = g * g * g;
-            float raised = Mathf.Clamp01((h - 60f) / 260f);
-            gully = g * raised;
-            h -= 42f * gully;
-            float d = Mathf.Sqrt(x * x + z * z);
-            float flat = Step(0f, 1f, Mathf.Clamp01((d - 150f) / 1700f));
-            gully *= flat;
-            return h * flat;
+            gully = 0f;
+            if (_dem == null) LoadDem();
+            float step = TerrainSize / Grid;
+            float gx = Mathf.Clamp((x + TerrainSize * 0.5f) / step, 0f, Grid - 0.001f);
+            float gz = Mathf.Clamp((z + TerrainSize * 0.5f) / step, 0f, Grid - 0.001f);
+            int ix = (int)gx, iz = (int)gz;
+            float fx = gx - ix, fz = gz - iz;
+            int n = Grid + 1, o = iz * n + ix;
+            float h0 = _dem[o] + (_dem[o + 1] - _dem[o]) * fx;
+            float h1 = _dem[o + n] + (_dem[o + n + 1] - _dem[o + n]) * fx;
+            return h0 + (h1 - h0) * fz;
         }
 
         /// <summary>
@@ -155,6 +177,8 @@ namespace ParaglidingSim
         /// <summary>Su derinliği (m); karada 0.</summary>
         public static float WaterDepth(float x, float z)
         {
+            float sea = Height(x, z);
+            if (sea < 0f) return -sea;
             Lake l; float rel;
             if (!LakeAt(x, z, out l, out rel) || rel >= 1f) return 0f;
             return Mathf.Max(0f, l.level - Height(x, z));
@@ -186,6 +210,7 @@ namespace ParaglidingSim
         public static float SurfaceHeight(float x, float z)
         {
             float h = Mathf.Max(Height(x, z), MeshHeight(x, z));
+            if (h < 0f) return 0f;                       // deniz yüzeyi
             Lake l; float rel;
             if (LakeAt(x, z, out l, out rel) && rel < 1f && h < l.level) return l.level;
             return h;
@@ -200,6 +225,8 @@ namespace ParaglidingSim
         {
             _lakesReady = true;
             Lakes.Clear();
+            // Gerçek arazide uydurma göl / baraj yoktur; su denizdir (BuildSea).
+            if (TerrainSize > 0f) return;
             System.Random rng = new System.Random(9917);
             float half = TerrainSize * 0.5f - 900f;
 
@@ -303,6 +330,62 @@ namespace ParaglidingSim
                 report += "\n  " + (Lakes[i].dam ? "baraj" : "göl") + " x=" + Lakes[i].x.ToString("F0") + " z=" + Lakes[i].z.ToString("F0")
                           + " R=" + Lakes[i].radius.ToString("F0") + " seviye=" + Lakes[i].level.ToString("F0");
             Debug.Log(report);
+        }
+
+        /// <summary>
+        /// Deniz: y = 0'da duran yüzey. Harita üstünde arazi çözünürlüğünün yarısında bir ağdır; her köşe
+        /// derinliğini renk olarak taşır (kıyıda turkuaz, açıkta lacivert). Haritanın batısında ve
+        /// güneybatısında (gerçekte açık deniz) ufka kadar uzanan iki derin su levhası vardır.
+        /// </summary>
+        static void BuildSea()
+        {
+            Material wm = WaterMaterial();
+            if (wm.HasProperty("_Deep")) wm.SetColor("_Deep", new Color(0.02f, 0.19f, 0.42f));
+            if (wm.HasProperty("_Shallow")) wm.SetColor("_Shallow", new Color(0.10f, 0.66f, 0.70f));
+            const int g = 200;
+            float half = TerrainSize * 0.5f, st = TerrainSize / g;
+            var v = new System.Collections.Generic.List<Vector3>((g + 1) * (g + 1) + 16);
+            var col = new System.Collections.Generic.List<Color>((g + 1) * (g + 1) + 16);
+            var tr = new System.Collections.Generic.List<int>(g * g * 6 + 24);
+            for (int iz = 0; iz <= g; iz++)
+                for (int ix = 0; ix <= g; ix++)
+                {
+                    float x = -half + ix * st, z = -half + iz * st;
+                    v.Add(new Vector3(x, 0f, z));
+                    col.Add(new Color(Mathf.Clamp01(-Height(x, z) / 22f), 0f, 0f, 1f));
+                }
+            for (int iz = 0; iz < g; iz++)
+                for (int ix = 0; ix < g; ix++)
+                {
+                    int a = iz * (g + 1) + ix, b = a + 1, c = a + g + 1, d = c + 1;
+                    // Tamamen karada kalan kareler çizilmez.
+                    if (col[a].r <= 0f && col[b].r <= 0f && col[c].r <= 0f && col[d].r <= 0f) continue;
+                    tr.Add(a); tr.Add(c); tr.Add(b); tr.Add(b); tr.Add(c); tr.Add(d);
+                }
+            // Açık deniz: batı kenarının ötesi (z <= 2600) ve güney kenarının ötesi (x <= -3000).
+            const float far = 34000f;
+            System.Action<float, float, float, float> slab = (x0, z0, x1, z1) =>
+            {
+                int i0 = v.Count;
+                v.Add(new Vector3(x0, 0f, z0)); v.Add(new Vector3(x1, 0f, z0)); v.Add(new Vector3(x1, 0f, z1)); v.Add(new Vector3(x0, 0f, z1));
+                for (int q = 0; q < 4; q++) col.Add(new Color(1f, 0f, 0f, 1f));
+                tr.Add(i0); tr.Add(i0 + 2); tr.Add(i0 + 1); tr.Add(i0); tr.Add(i0 + 3); tr.Add(i0 + 2);
+            };
+            slab(-far, -far, -half, 2600f);
+            slab(-half, -far, -3000f, -half);
+            Mesh m = new Mesh();
+            m.name = "Sea";
+            m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            m.SetVertices(v);
+            m.SetColors(col);
+            m.SetTriangles(tr, 0);
+            m.RecalculateNormals();
+            m.RecalculateBounds();
+            GameObject go = new GameObject("Sea");
+            go.AddComponent<MeshFilter>().sharedMesh = m;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = wm;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         }
 
         static Material WaterMaterial()
@@ -483,22 +566,25 @@ namespace ParaglidingSim
             Shader.SetGlobalVector("_PgSunDir", new Vector4(0.2f, 0.9f, -0.3f, 0f));
             PickVillages();
             BuildTerrain();
+            BuildSea();
             BuildWater();
             BuildSettlements();
+            BuildCableCar();
             if (Atmosphere.Instance == null) new GameObject("Atmosphere").AddComponent<Atmosphere>();
 
             ParagliderWing wing = ParagliderWing.Instance;
             if (wing != null)
             {
-                Vector3 p = wing.transform.position;
+                // Babadağ 1700 m pistinin önünden, vadiye / denize dönük başlar.
+                Vector3 p = new Vector3(StartX, 0f, StartZ);
                 p.y = Height(p.x, p.z) + StartHeightAboveGround;
-                wing.transform.position = p;
+                wing.transform.SetPositionAndRotation(p, Quaternion.Euler(0f, StartHeadingDeg, 0f));
             }
 
             Camera cam = Camera.main;
             if (cam != null)
             {
-                cam.farClipPlane = 15000f;
+                cam.farClipPlane = 30000f;                 // açık deniz ufka kadar görünsün
                 OrbitCamera orbit = cam.GetComponent<OrbitCamera>();
                 if (orbit != null)
                 {
@@ -618,7 +704,7 @@ namespace ParaglidingSim
             float fo = Mathf.PerlinNoise(x * 0.0022f + 77f, z * 0.0022f + 41f)
                        + 0.35f * Mathf.PerlinNoise(x * 0.011f, z * 0.011f);
             float shade = Mathf.Clamp01(0.5f + 1.5f * northness);
-            return Step(0.57f, 0.63f, fo + 0.18f * shade) * Step(0.03f, 0.10f, slope + 0.04f) * (1f - Step(380f, 560f, h));
+            return Step(0.40f, 0.48f, fo + 0.18f * shade) * Step(0.03f, 0.10f, slope + 0.04f) * (1f - Step(1350f, 1650f, h));
         }
 
         /// <summary>Bir noktadaki orman yoğunluğu 0..1 (yükseklik ve eğimi kendisi hesaplar).</summary>
@@ -763,29 +849,215 @@ namespace ParaglidingSim
         /// </summary>
         static void PickVillages()
         {
+            // Gerçek yerleşimler (yaklaşık merkezler, enlem/boylamdan yerel koordinata çevrildi):
+            // Ölüdeniz (Belcekız kumsalının ardındaki düzlük), Hisarönü ve Ovacık (yukarıdaki plato).
             VillageCentres.Clear();
-            System.Random rng = new System.Random(5501);
-            float half = TerrainSize * 0.5f - 400f;
-            for (int tries = 0; tries < 6000 && VillageCentres.Count < 18; tries++)
+            float[] xz = { -2310f, 900f, -1520f, 3667f, 179f, 4556f };
+            for (int i = 0; i < xz.Length; i += 2)
+                VillageCentres.Add(new Vector3(xz[i], Height(xz[i], xz[i + 1]), xz[i + 1]));
+        }
+
+        /// <summary>İki nokta arasında kare kesitli kiriş (halat, direk kolu, korkuluk).</summary>
+        static void Beam(System.Collections.Generic.List<Vector3> v, System.Collections.Generic.List<int> t, Vector3 a, Vector3 b, float w)
+        {
+            Vector3 d = b - a;
+            if (d.sqrMagnitude < 1e-6f) return;
+            Vector3 side = Vector3.Cross(d, Mathf.Abs(d.normalized.y) > 0.95f ? Vector3.right : Vector3.up).normalized * w;
+            Vector3 up = Vector3.Cross(side, d).normalized * w;
+            Vector3 a0 = a - side - up, a1 = a + side - up, a2 = a + side + up, a3 = a - side + up;
+            Vector3 b0 = b - side - up, b1 = b + side - up, b2 = b + side + up, b3 = b - side + up;
+            Quad(v, t, a0, a1, b1, b0); Quad(v, t, a1, a2, b2, b1); Quad(v, t, a2, a3, b3, b2); Quad(v, t, a3, a0, b0, b3);
+        }
+
+        /// <summary>Teleferiğin alt istasyonu (Ovacık tarafı) ve 1700 m üst istasyonu; hat bu ikisi arasında düz gider.</summary>
+        public static readonly Vector3 CableBase = new Vector3(-250f, 0f, 2700f);
+
+        /// <summary>
+        /// Babadağ teleferiği ve 1700 m tesisi. Hat alt istasyondan (Ovacık tarafı, ~375 m) 1700 m pistinin
+        /// yanındaki üst istasyona düz çıkar; yolda ~1200 m'de ara istasyon vardır. Direkler araziye göre
+        /// yerleşir ve halatı yerden yüksekte tutar; halat direkler arasında hafifçe sarkar, üstünde aralıklı
+        /// kabinler asılıdır. Üstte: istasyon binası, camlı restoran ve seyir terası, kalkış pisti (yeşil halı)
+        /// ve rüzgâr tulumu. Güzergâh ve bina biçimleri yaklaşıktır.
+        /// </summary>
+        static void BuildCableCar()
+        {
+            var steelV = new System.Collections.Generic.List<Vector3>(); var steelT = new System.Collections.Generic.List<int>();
+            var cableV = new System.Collections.Generic.List<Vector3>(); var cableT = new System.Collections.Generic.List<int>();
+            var cabinV = new System.Collections.Generic.List<Vector3>(); var cabinT = new System.Collections.Generic.List<int>();
+            var glassV = new System.Collections.Generic.List<Vector3>(); var glassT = new System.Collections.Generic.List<int>();
+            var wallV = new System.Collections.Generic.List<Vector3>(); var wallT = new System.Collections.Generic.List<int>();
+            var roofV = new System.Collections.Generic.List<Vector3>(); var roofT = new System.Collections.Generic.List<int>();
+            var deckV = new System.Collections.Generic.List<Vector3>(); var deckT = new System.Collections.Generic.List<int>();
+            var turfV = new System.Collections.Generic.List<Vector3>(); var turfT = new System.Collections.Generic.List<int>();
+            var redV = new System.Collections.Generic.List<Vector3>(); var redT = new System.Collections.Generic.List<int>();
+
+            Vector3 lo = new Vector3(CableBase.x, Height(CableBase.x, CableBase.z), CableBase.z);
+            // Üst istasyon: pistin 70 m gerisinde (hattın geldiği yönde), pistle aynı sırtta.
+            Vector3 flat = new Vector3(Takeoff1700.x - lo.x, 0f, Takeoff1700.z - lo.z);
+            float fullLen = flat.magnitude;
+            Vector3 dir = flat / fullLen;
+            Vector3 perp = new Vector3(dir.z, 0f, -dir.x);
+            float len = fullLen - 70f;
+            float yaw = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
+            System.Func<float, Vector3> ground = dd =>
             {
-                float x = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
-                float z = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
-                if (x * x + z * z < 350f * 350f) continue;
-                float h = Height(x, z);
-                if (h > 240f) continue;
-                float sx = (Height(x + 70f, z) - Height(x - 70f, z)) / 140f;
-                float sz = (Height(x, z + 70f) - Height(x, z - 70f)) / 140f;
-                if (sx * sx + sz * sz > 0.075f * 0.075f) continue;
-                bool ok = true;
-                for (int i = 0; i < VillageCentres.Count; i++)
-                    if ((VillageCentres[i].x - x) * (VillageCentres[i].x - x) + (VillageCentres[i].z - z) * (VillageCentres[i].z - z) < 1000f * 1000f) { ok = false; break; }
-                for (int i = 0; ok && i < Lakes.Count; i++)
-                {
-                    float lim = Lakes[i].radius * 1.12f + Lakes[i].band + 330f;
-                    if ((Lakes[i].x - x) * (Lakes[i].x - x) + (Lakes[i].z - z) * (Lakes[i].z - z) < lim * lim) ok = false;
-                }
-                if (ok) VillageCentres.Add(new Vector3(x, h, z));
+                Vector3 q = lo + dir * dd;
+                q.y = Height(q.x, q.z);
+                return q;
+            };
+
+            // ---- Direkler: ~170 m aralıkla; ara istasyon 1200 m'ye en yakın direğin yerindedir ----
+            int spans = Mathf.Max(2, Mathf.RoundToInt(len / 170f));
+            Vector3[] top = new Vector3[spans + 1];
+            int mid = 1; float midErr = 1e9f;
+            for (int i = 0; i <= spans; i++)
+            {
+                Vector3 g = ground(len * i / spans);
+                top[i] = g + Vector3.up * (i == 0 || i == spans ? 9f : 24f);
+                if (i > 0 && i < spans && Mathf.Abs(g.y - 1200f) < midErr) { midErr = Mathf.Abs(g.y - 1200f); mid = i; }
             }
+            top[mid] = ground(len * mid / spans) + Vector3.up * 9f;
+            // Halat arazinin bombesine sürtmesin: iki direğin ortasında yer halata 9 m'den yakınsa direkler yükselir.
+            for (int pass = 0; pass < 4; pass++)
+                for (int i = 0; i < spans; i++)
+                {
+                    Vector3 gm = ground(len * (i + 0.5f) / spans);
+                    float need = gm.y + 9f + 3f - 0.5f * (top[i].y + top[i + 1].y);
+                    if (need > 0f)
+                    {
+                        if (i != 0 && i != mid) top[i].y += need; else top[i + 1].y += need;
+                        if (i + 1 != spans && i + 1 != mid) top[i + 1].y += need; else top[i].y += need;
+                    }
+                }
+            for (int i = 1; i < spans; i++)
+            {
+                if (i == mid) continue;
+                Vector3 g = ground(len * i / spans);
+                float hgt = top[i].y - g.y;
+                // Kafes direk: aşağıda geniş, yukarıda dar dört ayak ve tepede halat kolu.
+                for (int c = 0; c < 4; c++)
+                {
+                    float sx = c < 2 ? -1f : 1f, sz = c % 2 == 0 ? -1f : 1f;
+                    Beam(steelV, steelT, g + dir * (sx * 2.6f) + perp * (sz * 2.6f) - Vector3.up, top[i] + dir * (sx * 0.5f) + perp * (sz * 0.5f), 0.22f);
+                }
+                for (float f = 0.25f; f < 0.95f; f += 0.25f)
+                {
+                    float w = Mathf.Lerp(2.6f, 0.5f, f);
+                    Vector3 cpt = Vector3.Lerp(g, top[i], f);
+                    Beam(steelV, steelT, cpt + dir * w + perp * w, cpt - dir * w + perp * w, 0.10f);
+                    Beam(steelV, steelT, cpt - dir * w + perp * w, cpt - dir * w - perp * w, 0.10f);
+                    Beam(steelV, steelT, cpt - dir * w - perp * w, cpt + dir * w - perp * w, 0.10f);
+                    Beam(steelV, steelT, cpt + dir * w - perp * w, cpt + dir * w + perp * w, 0.10f);
+                }
+                Beam(steelV, steelT, top[i] - perp * 4.2f, top[i] + perp * 4.2f, 0.28f);
+                if (hgt > 30f) Box(redV, redT, top[i] + Vector3.up * 0.4f, 0.5f, 0.5f, 0.5f, 0f);       // uyarı lambası
+            }
+
+            // ---- Halatlar (gidiş ve dönüş, 3,6 m arayla) ve kabinler ----
+            float cabinAt = 60f;
+            for (int i = 0; i < spans; i++)
+            {
+                const int seg = 8;
+                float spanLen = (top[i + 1] - top[i]).magnitude;
+                float sag = 0.018f * spanLen;
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    Vector3 off = perp * (side * 3.6f);
+                    Vector3 prev = top[i] + off;
+                    for (int q = 1; q <= seg; q++)
+                    {
+                        float f = q / (float)seg;
+                        Vector3 pt = Vector3.Lerp(top[i], top[i + 1], f) + off - Vector3.up * (sag * 4f * f * (1f - f));
+                        Beam(cableV, cableT, prev, pt, 0.07f);
+                        prev = pt;
+                    }
+                }
+                // Kabinler: hat boyunca ~140 m arayla, bir çıkan bir inen.
+                while (cabinAt < spanLen)
+                {
+                    float f = cabinAt / spanLen;
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        float ff = Mathf.Clamp01(f + (side > 0 ? 0f : 0.5f * 140f / spanLen));
+                        Vector3 hang = Vector3.Lerp(top[i], top[i + 1], ff) + perp * (side * 3.6f) - Vector3.up * (sag * 4f * ff * (1f - ff));
+                        Beam(steelV, steelT, hang, hang - Vector3.up * 2.4f, 0.06f);
+                        Vector3 cab = hang - Vector3.up * 4.9f;
+                        Box(cabinV, cabinT, cab, 1.15f, 2.5f, 1.25f, yaw);
+                        Box(glassV, glassT, cab + Vector3.up * 1.0f, 1.19f, 1.05f, 1.29f, yaw);
+                    }
+                    cabinAt += 140f;
+                }
+                cabinAt -= spanLen;
+            }
+
+            // ---- İstasyonlar: beton gövde, hattın geçtiği açık ağız, eğik çatı ----
+            System.Action<Vector3, float, bool> station = (g, scale, big) =>
+            {
+                Vector3 bp = new Vector3(g.x, g.y - 1.2f, g.z);
+                Box(wallV, wallT, bp, 9f * scale, 7.5f, 16f * scale, yaw);
+                Box(glassV, glassT, bp + Vector3.up * 3.0f, 9.08f * scale, 2.6f, 16.08f * scale, yaw);
+                Roof(roofV, roofT, bp + Vector3.up * 7.5f, 9f * scale, 2.2f, 16f * scale, yaw);
+                if (big) Box(wallV, wallT, bp + perp * (15f * scale), 5f, 4.5f, 9f, yaw);        // bilet / giriş binası
+            };
+            station(lo, 1.1f, true);
+            station(ground(len * mid / spans), 0.8f, false);
+            Vector3 hi = ground(len);
+            station(hi, 1.0f, false);
+
+            // ---- 1700 m tesisi: camlı restoran, seyir terası, korkuluk ----
+            Vector3 rest = hi + perp * 34f + dir * 6f;
+            rest.y = Height(rest.x, rest.z);
+            Box(deckV, deckT, rest - Vector3.up * 2.5f, 17f, 2.9f, 13f, yaw);                      // teras (yamaçtan taşan döşeme)
+            Box(wallV, wallT, rest + Vector3.up * 0.4f - dir * 3f, 10f, 4.2f, 6f, yaw);
+            Box(glassV, glassT, rest + Vector3.up * 1.3f - dir * 3f, 10.08f, 2.4f, 6.08f, yaw);
+            Box(roofV, roofT, rest + Vector3.up * 4.6f - dir * 3f, 11f, 0.35f, 7f, yaw);
+            Quaternion rq = Quaternion.Euler(0f, yaw, 0f);
+            Vector3[] rail =
+            {
+                rest + rq * new Vector3(-17f, 0.4f, -13f), rest + rq * new Vector3(17f, 0.4f, -13f),
+                rest + rq * new Vector3(17f, 0.4f, 13f), rest + rq * new Vector3(-17f, 0.4f, 13f),
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                Beam(steelV, steelT, rail[i] + Vector3.up * 1.1f, rail[(i + 1) % 4] + Vector3.up * 1.1f, 0.05f);
+                Beam(steelV, steelT, rail[i], rail[i] + Vector3.up * 1.1f, 0.05f);
+            }
+
+            // ---- Kalkış pisti: yamaca serili yeşil halı, uçuş yönüne (başlangıç yönü) doğru iner ----
+            Quaternion tq = Quaternion.Euler(0f, StartHeadingDeg, 0f);
+            Vector3 tf = tq * Vector3.forward, tr = tq * Vector3.right;
+            const int nx = 6, nz = 10;
+            const float halfW = 16f, runLen = 62f;
+            Vector3[,] grid = new Vector3[nx + 1, nz + 1];
+            for (int ix = 0; ix <= nx; ix++)
+                for (int iz = 0; iz <= nz; iz++)
+                {
+                    Vector3 q = new Vector3(Takeoff1700.x, 0f, Takeoff1700.z) + tr * Mathf.Lerp(-halfW, halfW, ix / (float)nx)
+                                + tf * Mathf.Lerp(-10f, runLen, iz / (float)nz);
+                    q.y = Mathf.Max(Height(q.x, q.z), MeshHeight(q.x, q.z)) + 0.35f;
+                    grid[ix, iz] = q;
+                }
+            for (int ix = 0; ix < nx; ix++)
+                for (int iz = 0; iz < nz; iz++)
+                    Quad(turfV, turfT, grid[ix, iz], grid[ix, iz + 1], grid[ix + 1, iz + 1], grid[ix + 1, iz]);
+            // Rüzgâr tulumu: pistin kenarında direk ve kırmızı-beyaz tulum.
+            Vector3 sock = grid[nx, 2] + tr * 4f;
+            sock.y = Height(sock.x, sock.z);
+            Beam(steelV, steelT, sock, sock + Vector3.up * 6.5f, 0.06f);
+            Vector3 wdir = AirModel.WindDir;
+            Beam(redV, redT, sock + Vector3.up * 6.3f, sock + Vector3.up * 6.1f + wdir * 1.6f, 0.22f);
+            Beam(wallV, wallT, sock + Vector3.up * 6.1f + wdir * 1.6f, sock + Vector3.up * 5.8f + wdir * 3.0f, 0.15f);
+
+            GameObject root = new GameObject("CableCar");
+            Emit("Steel", steelV, steelT, new Color(0.62f, 0.64f, 0.67f), root.transform);
+            Emit("Cables", cableV, cableT, new Color(0.20f, 0.20f, 0.22f), root.transform);
+            Emit("Cabins", cabinV, cabinT, new Color(0.93f, 0.93f, 0.95f), root.transform);
+            Emit("Glass", glassV, glassT, new Color(0.16f, 0.24f, 0.32f), root.transform);
+            Emit("StationWalls", wallV, wallT, new Color(0.84f, 0.83f, 0.80f), root.transform);
+            Emit("StationRoofs", roofV, roofT, new Color(0.34f, 0.37f, 0.42f), root.transform);
+            Emit("Terrace", deckV, deckT, new Color(0.62f, 0.52f, 0.40f), root.transform);
+            Emit("TakeoffTurf", turfV, turfT, new Color(0.22f, 0.55f, 0.24f), root.transform);
+            Emit("Red", redV, redT, new Color(0.88f, 0.12f, 0.08f), root.transform);
         }
 
         static void BuildSettlements()
@@ -972,6 +1244,86 @@ namespace ParaglidingSim
                 }
             }
 
+            // ---- Tatil beldeleri: Ölüdeniz ve Hisarönü kalabalıktır (oteller, havuzlar, sık evler); Ovacık daha
+            // seyrek. Binalar merkezin çevresindeki düzlüğe, denize ve dik yamaca taşmadan serpilir; aynı yere
+            // iki bina gelmez. Oteller 3-5 katlı, düz çatılı, kat kat pencere şeritli; yanlarında havuz. ----
+            var poolV = new System.Collections.Generic.List<Vector3>(); var poolT = new System.Collections.Generic.List<int>();
+            var deckV = new System.Collections.Generic.List<Vector3>(); var deckT = new System.Collections.Generic.List<int>();
+            {
+                // merkez sırası PickVillages ile aynı: Ölüdeniz, Hisarönü, Ovacık
+                float[] radX = { 520f, 620f, 480f }, radZ = { 980f, 520f, 420f };
+                int[] hotels = { 85, 60, 14 }, homes = { 520, 420, 190 };
+                var used = new System.Collections.Generic.HashSet<long>();
+                for (int c = 0; c < centres.Count && c < 3; c++)
+                {
+                    Vector3 cc = centres[c];
+                    int total = hotels[c] + homes[c];
+                    int placedHotels = 0, placedHomes = 0;
+                    for (int tries = 0; tries < total * 14 && placedHotels + placedHomes < total; tries++)
+                    {
+                        // Merkeze doğru yoğunlaşan dağılım.
+                        float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
+                        float rr = Mathf.Pow((float)rng.NextDouble(), 0.7f);
+                        float x = cc.x + Mathf.Cos(ang) * rr * radX[c], z = cc.z + Mathf.Sin(ang) * rr * radZ[c];
+                        float gy = Height(x, z);
+                        if (gy < 2.2f) continue;                                  // deniz / kumsal
+                        float sl = Mathf.Max(Mathf.Abs(Height(x + 16f, z) - gy), Mathf.Abs(Height(x, z + 16f) - gy)) / 16f;
+                        if (sl > 0.16f) continue;
+                        bool hotel = placedHotels < hotels[c] && (placedHomes >= homes[c] || rng.NextDouble() < 0.22);
+                        float cell = hotel ? 46f : 17f;
+                        long key = ((long)Mathf.FloorToInt(x / 17f) << 32) ^ (uint)Mathf.FloorToInt(z / 17f);
+                        if (used.Contains(key)) continue;
+                        if (hotel)
+                        {
+                            // Otel 3x3 hücre kaplar: komşu hücreler de boş olmalı.
+                            bool free = true;
+                            int kx = Mathf.FloorToInt(x / 17f), kz = Mathf.FloorToInt(z / 17f);
+                            for (int ax = -1; ax <= 1 && free; ax++)
+                                for (int az = -1; az <= 1; az++)
+                                    if (used.Contains(((long)(kx + ax) << 32) ^ (uint)(kz + az))) { free = false; break; }
+                            if (!free) continue;
+                            for (int ax = -1; ax <= 1; ax++)
+                                for (int az = -1; az <= 1; az++) used.Add(((long)(kx + ax) << 32) ^ (uint)(kz + az));
+                            float yaw = 90f * rng.Next(2) + (float)(rng.NextDouble() * 24.0 - 12.0);
+                            int floors = 3 + rng.Next(3);
+                            float hx = Mathf.Lerp(11f, 19f, (float)rng.NextDouble()), hz = Mathf.Lerp(5.5f, 8f, (float)rng.NextDouble());
+                            Vector3 bp = new Vector3(x, gy - 0.6f, z);
+                            bool white = rng.NextDouble() < 0.6;
+                            Box(white ? wall4V : wallV, white ? wall4T : wallT, bp, hx, floors * 3.1f + 0.6f, hz, yaw);
+                            // Kat kat pencere / balkon şeritleri: gövdeden bir karış taşan koyu bantlar.
+                            for (int f = 0; f < floors; f++)
+                                Box(darkV, darkT, bp + Vector3.up * (1.5f + f * 3.1f), hx + 0.07f, 1.25f, hz + 0.07f, yaw);
+                            // Çatı çıkıntısı (asansör kulesi / su deposu)
+                            Box(greyV, greyT, bp + Vector3.up * (floors * 3.1f + 0.6f), hx * 0.22f, 1.8f, hz * 0.45f, yaw);
+                            // Havuz ve güneşlenme terası: binanın önünde.
+                            Quaternion q = Quaternion.Euler(0f, yaw, 0f);
+                            Vector3 pc = bp + q * new Vector3(0f, 0f, hz + 11f);
+                            pc.y = Height(pc.x, pc.z) + 0.25f;
+                            if (pc.y > 2.4f)
+                            {
+                                Box(deckV, deckT, pc - Vector3.up * 0.9f, hx * 0.9f, 0.9f, 8.5f, yaw);
+                                Box(poolV, poolT, pc - Vector3.up * 0.85f, hx * 0.55f, 0.92f, 4.2f, yaw);
+                            }
+                            placedHotels++;
+                        }
+                        else
+                        {
+                            used.Add(key);
+                            float yaw = 90f * rng.Next(2) + (float)(rng.NextDouble() * 30.0 - 15.0);
+                            int floors = 1 + rng.Next(2);
+                            float hx = Mathf.Lerp(4.2f, 6.8f, (float)rng.NextDouble()), hz = Mathf.Lerp(3.4f, 5.2f, (float)rng.NextDouble());
+                            Vector3 bp = new Vector3(x, gy - 0.5f, z);
+                            int wk = rng.Next(3);
+                            Box(wk == 0 ? wallV : wk == 1 ? wall4V : wall3V, wk == 0 ? wallT : wk == 1 ? wall4T : wall3T, bp, hx, floors * 2.9f + 0.5f, hz, yaw);
+                            Box(darkV, darkT, bp + Vector3.up * 1.3f, hx + 0.05f, 1.0f, hz + 0.05f, yaw);
+                            bool darkRoof = rng.NextDouble() < 0.3;
+                            Roof(darkRoof ? roof2V : roofV, darkRoof ? roof2T : roofT, bp + Vector3.up * (floors * 2.9f + 0.5f), hx, 1.5f, hz, yaw);
+                            placedHomes++;
+                        }
+                    }
+                }
+            }
+
             // ---- Köyler arası yollar: en yakın iki komşuya; çok dik güzergâh çizilmez ----
             for (int c = 0; c < centres.Count; c++)
             {
@@ -1020,6 +1372,7 @@ namespace ParaglidingSim
                         if (rel < 1.25f && above < 7f && slope < 0.35f) { forest = Mathf.Max(forest, 0.55f); shoreTree = true; }
                     }
                 }
+                if (h < 0.5f) continue;                      // deniz
                 if (rockCount < 2600 && roll < 0.55 * crag + 0.004)
                 {
                     // Kaya: düzensiz blok; çoğu küçük, birkaçı çok büyük.
@@ -1033,10 +1386,11 @@ namespace ParaglidingSim
                     rockCount++;
                     continue;
                 }
-                if (treeCount >= 13000 || slope > 0.55f || h > 600f) continue;
+                if (treeCount >= 13000 || slope > 0.75f || h > 1650f || h < 1.5f) continue;
                 // Ormanda sık, çayırda tek tük.
                 if (roll > 0.92 * forest + 0.012) continue;
-                bool conifer = h > 300f || n.z > 0.18f ? rng.NextDouble() < 0.8 : rng.NextDouble() < 0.15;
+                // Kızılçam: kıyıdan zirveye yakın yüksekliğe kadar hemen her yerde.
+                bool conifer = h > 60f || n.z > 0.18f ? rng.NextDouble() < 0.85 : rng.NextDouble() < 0.45;
                 if (shoreTree) conifer = false;
                 float th = conifer ? Mathf.Lerp(7f, 24f, (float)rng.NextDouble()) : Mathf.Lerp(4f, 16f, (float)rng.NextDouble());
                 if (rng.NextDouble() < 0.3) th *= 0.55f;                     // genç ağaçlar
@@ -1105,6 +1459,8 @@ namespace ParaglidingSim
             Emit("Windows", darkV, darkT, new Color(0.12f, 0.14f, 0.18f), root.transform);
             Emit("MastRed", redV, redT, new Color(0.86f, 0.10f, 0.08f), root.transform);
             Emit("White", whiteV, whiteT, new Color(0.95f, 0.95f, 0.93f), root.transform);
+            Emit("Pools", poolV, poolT, new Color(0.20f, 0.74f, 0.86f), root.transform);
+            Emit("PoolDecks", deckV, deckT, new Color(0.86f, 0.82f, 0.74f), root.transform);
             Emit("Roads", roadV, roadT, new Color(0.60f, 0.54f, 0.44f), root.transform);
             Emit("Streets", streetV, streetT, new Color(0.42f, 0.41f, 0.40f), root.transform);
             Emit("Trunks", trunkV, trunkT, new Color(0.32f, 0.23f, 0.16f), root.transform);
@@ -1229,7 +1585,7 @@ namespace ParaglidingSim
                     float tone = Mathf.PerlinNoise(x * 0.004f + 19f, z * 0.004f + 55f);
                     Color c = Color.Lerp(meadow, Color.Lerp(meadowDry, steppe, tone), dry);
                     // Yükseldikçe ot seyrelir.
-                    c = Color.Lerp(c, alpine, 0.8f * Step(180f, 460f, h));
+                    c = Color.Lerp(c, alpine, 0.8f * Step(1250f, 1700f, h));
                     // Çıplak toprak lekeleri: kuru alanlarda otun seyreldiği kahverengi yamalar.
                     float bare = Mathf.PerlinNoise(x * 0.0065f + 141f, z * 0.0065f + 63f);
                     c = Color.Lerp(c, earth, Step(0.52f, 0.70f, bare) * (0.35f + 0.55f * dry));
@@ -1247,7 +1603,7 @@ namespace ParaglidingSim
 
                     // Tarla parselleri: düz ve hafif eğimli alçak arazide, keskin sınırlı yamalar. Sürülmüş
                     // koyu kahverengi toprak, açık kahverengi nadas, hasat sonrası sarı anız ve yeşil ekin.
-                    if (slope < 0.20f && h < 330f)
+                    if (slope < 0.20f && h < 430f && h > 2f)
                     {
                         float cell = 170f;
                         float jx = Mathf.Floor((x + z * 0.22f) / cell);
@@ -1261,7 +1617,7 @@ namespace ParaglidingSim
                         float border = Mathf.Max(fx, fz) > 0.47f ? 0.82f : 1f;
                         Color f = r < 0.26f ? fieldPlowed : (r < 0.46f ? fieldC : (r < 0.62f ? fieldA : (r < 0.80f ? fieldD : fieldB)));
                         f *= 0.90f + 0.20f * r2;
-                        float amount = Step(0.20f, 0.13f, slope) * Step(0.30f, 0.38f, mask) * Step(330f, 260f, h);
+                        float amount = Step(0.20f, 0.13f, slope) * Step(0.30f, 0.38f, mask) * Step(430f, 370f, h);
                         c = Color.Lerp(c, f * border, 0.92f * amount);
                         // Çit sıraları: bazı parsel sınırları boyunca koyu yeşil ağaç / çalı şeridi.
                         if (Mathf.Max(fx, fz) > 0.455f && Mathf.PerlinNoise(jx * 3.1f + 9f, jz * 2.7f + 4f) > 0.42f)
@@ -1270,7 +1626,7 @@ namespace ParaglidingSim
 
                     // Köy içi: basılmış toprak, avlular; kenara doğru tarlalara karışır.
                     {
-                        float yard = Step(260f, 90f, villageDist) * (0.55f + 0.3f * Mathf.PerlinNoise(x * 0.02f + 3f, z * 0.02f + 8f));
+                        float yard = Step(620f, 200f, villageDist) * (0.55f + 0.3f * Mathf.PerlinNoise(x * 0.02f + 3f, z * 0.02f + 8f));
                         c = Color.Lerp(c, new Color(0.60f, 0.52f, 0.40f), yard);
                     }
 
@@ -1278,9 +1634,9 @@ namespace ParaglidingSim
                     float fo = Mathf.PerlinNoise(x * 0.0022f + 77f, z * 0.0022f + 41f)
                                + 0.35f * Mathf.PerlinNoise(x * 0.011f, z * 0.011f);
                     float shade = Mathf.Clamp01(0.5f + 1.5f * n.z);             // +z = kuzeye bakan
-                    float forestAmount = Step(0.57f, 0.63f, fo + 0.18f * shade)
+                    float forestAmount = Step(0.40f, 0.48f, fo + 0.18f * shade)
                                          * Step(0.03f, 0.10f, slope + 0.04f)
-                                         * (1f - Step(380f, 560f, h));
+                                         * (1f - Step(1350f, 1650f, h));
                     c = Color.Lerp(c, forest, forestAmount);
 
                     // Su kıyısı: çevresi nemli ve yeşildir, suyun hemen üstünde açık renkli kum / çakıl şeridi,
@@ -1315,10 +1671,15 @@ namespace ParaglidingSim
                     // Su yarıkları: otun tutunamadığı gri oluklar, sırtlar arasında aşağı iner.
                     float strata = 0.85f + 0.30f * Mathf.PerlinNoise(x * 0.030f + 7f, z * 0.004f + 3f);
                     c = Color.Lerp(c, ravine * strata, Step(0.35f, 0.75f, gully) * 0.65f);
-                    c = Color.Lerp(c, scree, 0.7f * Step(600f, 800f, h) * Step(0.20f, 0.50f, slope + 0.15f));
+                    // Babadağ'ın üst bölümü çıplak, açık gri kireçtaşıdır.
+                    c = Color.Lerp(c, scree, 0.85f * Step(1450f, 1750f, h) * Step(0.10f, 0.40f, slope + 0.15f));
                     // En yüksek, gölgeli yerlerde kar lekeleri
                     float sn = Mathf.PerlinNoise(x * 0.006f + 91f, z * 0.006f + 13f);
-                    c = Color.Lerp(c, snow, Step(600f, 700f, h + 40f * shade) * Step(0.35f, 0.55f, sn));
+                    // Yazın Babadağ'da kar yoktur.
+                    c = Color.Lerp(c, snow, 0f * sn);
+                    // Kıyı: kumsal (denizden birkaç metre yükseğe kadar açık renkli kum) ve su altında dip.
+                    c = Color.Lerp(c, new Color(0.86f, 0.80f, 0.62f), Step(4.0f, 1.2f, h) * Step(0.35f, 0.15f, slope));
+                    if (h < 0f) c = Color.Lerp(new Color(0.70f, 0.74f, 0.60f), new Color(0.10f, 0.22f, 0.34f), Step(0f, -20f, h));
 
                     float grain = 0.90f + 0.20f * Mathf.PerlinNoise(x * 0.05f, z * 0.05f);
                     float light = 0.72f + 0.42f * Mathf.Clamp01(Vector3.Dot(n, sun));

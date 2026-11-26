@@ -7,7 +7,7 @@ Shader "ParaglidingSim/Water"
     {
         _Deep ("Derin su", Color) = (0.04, 0.17, 0.25, 1)
         _Shallow ("Sığ su", Color) = (0.22, 0.42, 0.38, 1)
-        _HazeDistance ("Pus mesafesi (m)", Float) = 16000
+        _HazeDistance ("Pus mesafesi (m)", Float) = 24000
     }
     SubShader
     {
@@ -104,7 +104,7 @@ Shader "ParaglidingSim/Water"
                 c += float3(1.0, 0.96, 0.86) * glint;
 
                 float haze = 1.0 - exp(-dist / max(_HazeDistance, 1.0));
-                c = lerp(c, _PgHaze.rgb, saturate(haze * 0.80));
+                c = lerp(c, _PgHaze.rgb, saturate(haze * 0.62));
                 return fixed4(c, 1);
             }
             ENDCG

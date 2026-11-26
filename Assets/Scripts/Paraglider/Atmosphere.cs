@@ -152,10 +152,10 @@ namespace ParaglidingSim
 
         public static readonly List<Thermal> Thermals = new List<Thermal>();
 
-        /// <summary>Bulut tabanı (m, arazinin sıfır seviyesine göre). Öğleden sonra yükselir.</summary>
+        /// <summary>Bulut tabanı (m, deniz seviyesinden). Babadağ zirvesinin (1937 m) üstündedir; öğleden sonra yükselir.</summary>
         public static float CloudBase
         {
-            get { return 1500f + 90f * Mathf.Clamp(TimeOfDay - 10f, 0f, 7f); }
+            get { return 2350f + 90f * Mathf.Clamp(TimeOfDay - 10f, 0f, 7f); }
         }
 
         /// <summary>Termik gücünün günün saatine göre çarpanı: 09:30'da başlar, 14:30'da en güçlü, 19:30'da biter.</summary>
