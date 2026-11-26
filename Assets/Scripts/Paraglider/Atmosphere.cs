@@ -1200,9 +1200,7 @@ namespace ParaglidingSim
         /// <summary>Kumaş çırpınması 0..1 (kapanma / stol) ve hat ıslığı 0..1 (hava hızı).</summary>
         public volatile float flutter;
         public volatile float lineHiss;
-        float _flutterLevel, _hissLevel, _svLow, _svBand, _flapLp, _flapEnv;
-        double _flapPhase;
-        float _flapRate = 10f;
+        float _flutterLevel, _hissLevel, _svLow, _svBand, _flapLp, _flapLp2, _flapHp, _flapMod;
         uint _noise = 0x9E3779B9u;
         float _windLevel, _windLp1, _windLp2, _windHp, _gustLp;
         double _phase, _beep;
@@ -1228,7 +1226,9 @@ namespace ParaglidingSim
             float gustK = 1f - Mathf.Exp(-2f * Mathf.PI * 0.6f / _rate);
             float hissTarget = lineHiss, flutterTarget = flutter;
             float svK = 2f * Mathf.Sin(Mathf.PI * Mathf.Lerp(1300f, 3300f, tone) / _rate);
-            float flapK = 1f - Mathf.Exp(-2f * Mathf.PI * 650f / _rate);
+            float flapK = 1f - Mathf.Exp(-2f * Mathf.PI * 520f / _rate);
+            float flapHpK = 1f - Mathf.Exp(-2f * Mathf.PI * 110f / _rate);
+            float flapModK = 1f - Mathf.Exp(-2f * Mathf.PI * 4.5f / _rate);
             for (int i = 0; i < frames; i++)
             {
                 // ---- Rüzgâr: süzülmüş gürültü, düzeyi saniyeler içinde kendiliğinden dalgalanır ----
@@ -1251,21 +1251,18 @@ namespace ParaglidingSim
                         _svLow += svK * _svBand;
                         wsamp += _svBand * _hissLevel * _hissLevel * 0.010f * (1f + 14f * _gustLp);
                     }
-                    // ---- Kumaş çırpınması: sönen kumaş saniyede ~10 kez şaklar (boğuk, düzensiz darbeler) ----
-                    _flutterLevel += (flutterTarget - _flutterLevel) * 0.0004f;
+                    // ---- Sönen kumaşın sesi: şaklama değil, yumuşak ve boğuk bir hışırtı. Düzeyi saniyede birkaç
+                    // kez kendiliğinden kabarıp iner (kumaş akımda dalgalanır); ani vuruş yoktur. ----
+                    _flutterLevel += (flutterTarget - _flutterLevel) * 0.00015f;
                     if (_flutterLevel > 0.01f)
                     {
-                        _flapPhase += _flapRate / _rate;
-                        if (_flapPhase >= 1.0)
-                        {
-                            _flapPhase -= 1.0;
-                            _flapRate = 7f + 9f * ((_noise >> 8) & 0xFF) / 255f;        // her şaklama farklı aralıkta
-                            _flapEnv = 0.6f + 0.4f * ((_noise >> 16) & 0xFF) / 255f;
-                        }
-                        float ph = (float)_flapPhase;
-                        float env = _flapEnv * Mathf.Exp(-ph * 9f);                     // ani vuruş, hızlı sönüş
+                        _flapMod += (white - _flapMod) * flapModK;           // çok yavaş gürültü: dalgalanma
+                        float env = 0.65f + 22f * _flapMod;
+                        if (env < 0.2f) env = 0.2f; else if (env > 1.25f) env = 1.25f;
                         _flapLp += (white - _flapLp) * flapK;
-                        wsamp += _flapLp * env * _flutterLevel * 1.6f;
+                        _flapLp2 += (_flapLp - _flapLp2) * flapK;            // iki kutuplu: tiz hışırtıyı keser
+                        _flapHp += (_flapLp2 - _flapHp) * flapHpK;           // gümbürtüyü atar
+                        wsamp += (_flapLp2 - _flapHp) * env * _flutterLevel * 0.85f;
                     }
                     if (wsamp > 0.5f) wsamp = 0.5f; else if (wsamp < -0.5f) wsamp = -0.5f;
                     int wo = i * channels;
