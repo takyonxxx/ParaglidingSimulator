@@ -73,6 +73,7 @@ namespace ParaglidingSim
         float _sinceStallExit = 99f;   // son stol çıkışından beri geçen süre (s)
         float _stallEntryT = 99f;      // stola girişten beri geçen süre (s)
         float _backfly;                // 0..1: kontrollü geri uçuş
+        float _yawKick;                // stol çıkışında düzensiz dolmadan gelen sapma hızı (derece/s)
         bool _exitWasBackfly;
         /// <summary>0..1: stolda kanadın doldurulup dengelendiği geri uçuş (backfly) durumu.</summary>
         public float Backfly { get { return _backfly; } }
@@ -622,6 +623,11 @@ namespace ParaglidingSim
                 float behind = Mathf.Clamp(0.85f + (-pitchAtRelease - 10f) / 45f, 0.6f, 1.35f);
                 _exitWasBackfly = _backfly > 0.6f;
                 _stallExitKick = (_exitWasBackfly ? 0.45f : 1f) * behind;
+                // İki yarı aynı anda dolmaz: önce dolan yarı öne geçer, kanat o yöne doğru yatıp sapar.
+                // Geri uçuştan temiz çıkışta bu düzensizlik küçüktür.
+                float uneven = (_exitWasBackfly ? 0.35f : 1f) * behind;
+                _bankV += Random.Range(-1f, 1f) * 24f * uneven;
+                _yawKick = Random.Range(-1f, 1f) * 30f * uneven;
                 _sinceStallExit = 0f;
                 // Asimetrik bırakma: bir fren hâlâ derindeyse o yarı stolda kalır, diğeri uçmaya başlar -> spin.
                 if (Mathf.Max(left, right) > 0.6f && Mathf.Abs(right - left) > 0.35f)
@@ -632,7 +638,8 @@ namespace ParaglidingSim
                     _spinHeld = 0f;
                 }
             }
-            _stall = Mathf.MoveTowards(_stall, _stalled ? 1f : 0f, (_stalled ? 1.6f : 2.2f) * dt);
+            // Kanat stoldan bir anda çıkmaz: hücreler ortadan uçlara doğru yaklaşık bir saniyede dolar.
+            _stall = Mathf.MoveTowards(_stall, _stalled ? 1f : 0f, (_stalled ? 1.6f : 1.15f) * dt);
             if (_stall > 0.001f)
             {
                 // Tam stolda kanat uçmayı bırakır ve pilotla birlikte geriye kayar (tail slide / backfly):
@@ -829,6 +836,8 @@ namespace ParaglidingSim
                                               // (kanat sertçe arkaya düşer); sonra pilot altına sallanır ve kanat
                                               // arkada asılı kalır. Geri uçuşta kanat pilotun üstüne yaklaşır.
                                               - (Mathf.Lerp(30f, 9f, _backfly) + 30f * Mathf.Exp(-_stallEntryT / 0.55f)) * _stall
+                                              // Derin stolda kanat pilotun üstünde öne-arkaya sallanır (yunuslama salınımı).
+                                              - 6f * Mathf.Sin(_stallEntryT * 1.7f) * _stall * (1f - _backfly)
                                               - 10f * _spin
                                               + 40f * _spinExitKick * (1f - _spin)   // spin çıkışında, akım yapışınca öne atılma
                                               + 48f * _stallExitKick * Mathf.Clamp01(1f - 1.6f * both)   // stol çıkışında sert öne atılma; simetrik fren keser
@@ -879,6 +888,9 @@ namespace ParaglidingSim
             float bankRad = _bank * Mathf.Deg2Rad;
             float turnRate = 9.81f * Mathf.Tan(Mathf.Clamp(bankRad, -1.4f, 1.4f)) / Mathf.Max(_speed, 4f) * Mathf.Rad2Deg;
             turnRate = Mathf.Clamp(turnRate, -135f, 135f);
+            // Stol çıkışındaki düzensiz dolmadan gelen sapma, kanat dolunca söner.
+            turnRate += _yawKick;
+            _yawKick = Mathf.MoveTowards(_yawKick, 0f, 22f * dt);
             // Spin tutuldukça dönüş hızlanır.
             turnRate += _spinDir * Mathf.Lerp(170f, 290f, Mathf.Clamp01(_spinHeld / 3f)) * _spin;
             // Yük katsayısından gelen ek düşüş sürekli dönüşe aittir; salınımın tepe noktasındaki anlık

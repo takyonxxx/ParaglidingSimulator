@@ -533,46 +533,10 @@ namespace ParaglidingSim
                            + L.T(" | tetik ") + (selTrig / nSel).ToString("F2")
                            + L.T(" | arazi orman ort. ") + (sumForest / candidates).ToString("F2");
             Debug.Log(SourceReport);
-            AddStartThermal();
         }
 
         /// <summary>Son termik kaynağı seçiminin özeti (Player.log'a da yazılır).</summary>
         public static string SourceReport = "";
-
-        /// <summary>
-        /// Başlangıçta pilotun hemen önünde, kendi irtifasında içine girebileceği bir termik. Termik rüzgârla
-        /// yattığı için kaynağı, ekseni pilotun yüksekliğinde hedef noktadan geçecek şekilde rüzgâr üstüne konur.
-        /// </summary>
-        void AddStartThermal()
-        {
-            ParagliderWing wing = ParagliderWing.Instance;
-            Vector3 pos = wing != null ? wing.transform.position : new Vector3(0f, SimEnvironment.StartHeightAboveGround, 0f);
-            Vector3 fwd = wing != null ? wing.transform.forward : Vector3.forward;
-            fwd.y = 0f;
-            if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
-            fwd.Normalize();
-            Vector3 target = pos + fwd * 380f;
-            Thermal t = new Thermal();
-            t.strength = 4.2f;
-            t.radius = 190f;
-            t.period = 1200f;
-            t.phase = 0f;
-            t.activity = 1f;
-            t.pinned = true;
-            t.seed = 12.5f;
-            Vector3 dir = AirModel.WindDir;
-            Vector3 src = target;
-            for (int i = 0; i < 4; i++)
-            {
-                src.y = SimEnvironment.Height(src.x, src.z);
-                float lean = AirModel.Lean(t, Mathf.Max(0f, pos.y - src.y));
-                src.x = target.x - dir.x * lean;
-                src.z = target.z - dir.z * lean;
-            }
-            src.y = SimEnvironment.Height(src.x, src.z);
-            t.source = src;
-            AirModel.Thermals.Add(t);
-        }
 
         Material NewMat(Color c, bool transparent)
         {

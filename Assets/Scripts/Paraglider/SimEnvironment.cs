@@ -14,7 +14,11 @@ namespace ParaglidingSim
         public const float SeaLevelM = 1200f;
         public const int TextureSize = 1024;
         /// <summary>Başlangıç yüksekliği (yerden, m). Panelden 50-5000 m arasında ayarlanır.</summary>
-        public static float StartHeightAboveGround = 750f;
+        public const float DefaultStartHeight = 750f;
+        public static float StartHeightAboveGround = DefaultStartHeight;
+        /// <summary>Açılıştaki kamera: tam arkadan, hafif yukarıdan, kanadın tamamı görünecek uzaklıkta.</summary>
+        public const float DefaultCamYaw = 0f, DefaultCamPitch = 9f, DefaultCamDistance = 19f;
+        public static readonly Vector3 DefaultCamTarget = new Vector3(0f, 3.6f, 0f);
         public const float MinStartHeight = 50f;
         public const float MaxStartHeight = 5000f;
 
@@ -106,10 +110,10 @@ namespace ParaglidingSim
                 {
                     if (wing != null) orbit.follow = wing.transform;
                     // Başlangıç görünümü: tam arkadan, hafif yukarıdan - uçuşa hazır.
-                    orbit.yaw = 0f;
-                    orbit.pitch = 7f;
-                    orbit.distance = 15.5f;
-                    orbit.target = new Vector3(0f, 3.6f, 0f);
+                    orbit.yaw = DefaultCamYaw;
+                    orbit.pitch = DefaultCamPitch;
+                    orbit.distance = DefaultCamDistance;
+                    orbit.target = DefaultCamTarget;
                 }
             }
         }

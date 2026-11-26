@@ -107,6 +107,8 @@ namespace ParaglidingSim
             { "YEDEKLE İNİŞ", "LANDED UNDER RESERVE" },
             { "Yedek atıldı", "Reserve deployed" },
             { "YEDEK AT", "THROW RESERVE" },
+            { "Yedek paraşüt rengi", "Reserve colour" },
+            { "Varsayılanlara dön", "Reset to defaults" },
             { "ANA KANADI AT", "RELEASE MAIN WING" },
             { "Ana kanat bırakıldı", "Main wing released" },
             { "Ana kanat yalnızca yedek açıldıktan sonra bırakılabilir.", "The main wing can only be released once the reserve is open." },

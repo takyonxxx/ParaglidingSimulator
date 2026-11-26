@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ParaglidingSim
 {
     /// <summary>
-    /// Kare yedek paraşütün görüntüsü: turuncu, yuvarlak köşeli kare kubbe; dilim dilim kabaran kumaş, etekten
+    /// Kare yedek paraşütün görüntüsü: yuvarlak köşeli kare kubbe (rengi seçilebilir, varsayılan sarı); dilim dilim kabaran kumaş, etekten
     /// toplanma noktasına inen hatlar ve harnese bağlanan kolon. Kanat nesnesinin çocuğudur; orijini karabina noktasıdır.
     /// Açılma oranına göre önce yana doğru uzar (fırlatma), sonra pilotun üstüne gelip dolar.
     /// Boyutlar tipik bir yarış harnesi kare yedeğine göredir (kenar ≈ 6 m, alan ≈ 36 m²); kesin model değildir.
@@ -20,6 +20,7 @@ namespace ParaglidingSim
         Material[] _mats;
         MeshRenderer _renderer, _bridleRenderer;
         ParagliderWing _wing;
+        string _lastColour;
         readonly List<Vector3> _bv = new List<Vector3>(32);
         readonly List<int> _bt = new List<int>(96);
 
@@ -131,7 +132,7 @@ namespace ParaglidingSim
             _renderer = gameObject.AddComponent<MeshRenderer>();
             _mats = new[]
             {
-                NewMat(new Color(0.96f, 0.42f, 0.09f)),      // turuncu kumaş
+                NewMat(OzoneColours.GetReserve(OzoneColours.DefaultReserve).color),   // kumaş (renk panelden seçilir)
                 NewMat(new Color(0.88f, 0.87f, 0.84f)),      // hatlar
             };
             _renderer.sharedMaterials = _mats;
@@ -180,6 +181,14 @@ namespace ParaglidingSim
             if (_renderer.enabled != show) _renderer.enabled = show;
             if (_bridleRenderer != null && _bridleRenderer.enabled != show) _bridleRenderer.enabled = show;
             if (!show) return;
+            // Kumaş rengi panelden seçilir.
+            if (_wing != null && _wing.reserveColour != _lastColour)
+            {
+                _lastColour = _wing.reserveColour;
+                Color c = OzoneColours.GetReserve(_lastColour).color;
+                if (_mats[0].HasProperty("_BaseColor")) _mats[0].SetColor("_BaseColor", c);
+                if (_mats[0].HasProperty("_Color")) _mats[0].SetColor("_Color", c);
+            }
             float open = _sim.ReserveOpen;
             float throwK = Mathf.Clamp01(_sim.ReserveTime / 0.6f);
             // Fırlatma: paket yana ve geriye uzar; açıldıkça pilotun üstüne döner ve dolar.

@@ -6,7 +6,7 @@ Shader "ParaglidingSim/TerrainHaze"
     {
         _MainTex ("Doku", 2D) = "white" {}
         _Color ("Renk", Color) = (1, 1, 1, 1)
-        _HazeDistance ("Pus mesafesi (m)", Float) = 7000
+        _HazeDistance ("Pus mesafesi (m)", Float) = 16000
     }
     SubShader
     {
@@ -57,7 +57,7 @@ Shader "ParaglidingSim/TerrainHaze"
                 float3 c = albedo * light;
                 float dist = distance(_WorldSpaceCameraPos, i.wp);
                 float haze = 1.0 - exp(-dist / max(_HazeDistance, 1.0));
-                c = lerp(c, _PgHaze.rgb, saturate(haze * 0.92));
+                c = lerp(c, _PgHaze.rgb, saturate(haze * 0.80));
                 return fixed4(c, 1);
             }
             ENDCG

@@ -696,8 +696,58 @@ namespace ParaglidingSim
             if (GUILayout.Button(showProperties ? L.T("Beden, renk ve özellikleri gizle") : L.T("Beden, renk ve özellikleri göster")))
                 showProperties = !showProperties;
 
+            if (GUILayout.Button(L.T("Varsayılanlara dön"))) ResetDefaults();
+
             GUILayout.EndVertical();
             if (Event.current.type == EventType.Repaint) _panelRect = GUILayoutUtility.GetLastRect();
+        }
+
+        /// <summary>
+        /// Bütün ayarları ilk açılıştaki değerlerine döndürür: hava, rüzgâr, saat, başlangıç yüksekliği,
+        /// hassasiyet, kanat ve harness bedeni, ağırlık, renkler, kapanma seviyeleri, görünüm seçenekleri ve
+        /// kamera. Dil seçimi ve uçuşun o anki durumu (konum, yedek) değişmez.
+        /// </summary>
+        void ResetDefaults()
+        {
+            AirModel.TimeOfDay = AirModel.SolarNoonHour;
+            AirModel.WindFromDeg = 300f;
+            AirModel.WindKmh = 12f;
+            AirModel.Gustiness = 0.4f;
+            AirModel.Intensity = 0.5f;
+            AirModel.ShowThermals = true;
+            AirModel.VarioSound = true;
+            SimEnvironment.StartHeightAboveGround = SimEnvironment.DefaultStartHeight;
+            if (_sim != null) _sim.response = 1f;
+            _wing.SetSize(Enzo3Size.M);
+            _wing.harnessSize = GenieRace5Size.M;
+            _wing.zone1 = OzoneColours.StandardZone1;
+            _wing.zone2 = OzoneColours.StandardZone2;
+            _wing.helmet = "R";
+            _wing.reserveColour = OzoneColours.DefaultReserve;
+            _wing.whiteLowerSurface = false;
+            _wing.showLines = true;
+            _wing.showPilot = true;
+            if (_sim == null || !_sim.running)
+            {
+                _wing.leftBrake = 0f;
+                _wing.rightBrake = 0f;
+                _wing.speedBar = 0f;
+            }
+            if (_man != null)
+            {
+                _man.asymmetricLevel = 0.3f;
+                _man.frontalLevel = 0.7f;
+                _man.stallLevel = 0.8f;
+                _man.autoRecovery = true;
+            }
+            OrbitCamera cam = Camera.main != null ? Camera.main.GetComponent<OrbitCamera>() : null;
+            if (cam != null)
+            {
+                cam.yaw = SimEnvironment.DefaultCamYaw;
+                cam.pitch = SimEnvironment.DefaultCamPitch;
+                cam.distance = SimEnvironment.DefaultCamDistance;
+                cam.target = SimEnvironment.DefaultCamTarget;
+            }
         }
 
         /// <summary>Beden, harness, renk ve kask seçimleri; özellikler kutusunun üstünde durur.</summary>
@@ -731,6 +781,9 @@ namespace ParaglidingSim
 
             GUILayout.Label(L.T("Kask rengi"), _head);
             _wing.helmet = SwatchRow(OzoneColours.Helmet, OzoneColours.GetHelmet(_wing.helmet).code);
+
+            GUILayout.Label(L.T("Yedek paraşüt rengi"), _head);
+            _wing.reserveColour = SwatchRow(OzoneColours.Reserve, OzoneColours.GetReserve(_wing.reserveColour).code);
             GUILayout.Space(8f);
         }
 

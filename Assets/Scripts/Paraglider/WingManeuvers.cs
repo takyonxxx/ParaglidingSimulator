@@ -209,7 +209,17 @@ namespace ParaglidingSim
                                 ? Mathf.Lerp(0.35f, 0f, Mathf.Clamp01((_level - 0.35f) / 0.30f)) : 0f;
                             float closedBrake = sign < 0f ? _wing.leftBrake : _wing.rightBrake;
                             float pumpRate = closedBrake > 0.30f ? 0.9f * closedBrake : 0f;
+                            float before = _amt;
                             _amt = Mathf.Max(0f, _amt - (natural + pumpRate) * dt);
+                            // Kapanan yarı dolduğu an yeniden taşımaya başlar: kanat karşı yöne doğru silkinir
+                            // ve hızlanarak öne atılır (kapanma ne kadar büyük ve hızlıysa o kadar sert).
+                            if (before > 0.03f && _amt <= 0.03f)
+                            {
+                                float snap = Mathf.Clamp(_level / 0.5f, 0.3f, 1.6f) * _energy;
+                                _rollV += sign * 30f * snap;
+                                _pitchV += 16f * snap;
+                                _yawV -= sign * 14f * snap;
+                            }
                         }
                         p = _level > 0.001f ? _amt / _level : 0f;
                     }

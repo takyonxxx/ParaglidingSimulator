@@ -28,6 +28,8 @@ namespace ParaglidingSim
         public bool whiteLowerSurface = false;
         [Tooltip("Kask rengi kodu: R O Y G B W A K")]
         public string helmet = "R";
+        [Tooltip("Yedek paraşüt rengi kodu: Y O W R L G")]
+        public string reserveColour = OzoneColours.DefaultReserve;
 
         [Header("Kontroller (0..1)")]
         [Range(0f, 1f)] public float leftBrake = 0f;
