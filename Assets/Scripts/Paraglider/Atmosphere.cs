@@ -417,8 +417,53 @@ namespace ParaglidingSim
         }
 
         // Açık havada gök: doygun mavi. Kapalı havada griye döner.
-        static readonly Color ClearSkyTint = new Color(0.26f, 0.44f, 0.84f);
+        static readonly Color ClearSkyTint = new Color(0.32f, 0.50f, 0.78f);
         static readonly Color StormSkyTint = new Color(0.52f, 0.55f, 0.60f);
+
+        GameObject _sunDisc;
+        Material _sunDiscMat;
+        bool _sunDiscTried;
+
+        /// <summary>
+        /// Sarı güneş diski ve halesi: kameranın çok uzağında, güneş yönünde duran, kameraya dönük dörtgen.
+        /// Gökyüzünün kendi (bembeyaz) diski kapatılır. Kapalı havada söner.
+        /// </summary>
+        void UpdateSunDisc(Vector3 dir, float sinEl, float over)
+        {
+            if (!_sunDiscTried)
+            {
+                _sunDiscTried = true;
+                Shader sh = Resources.Load<Shader>("Paraglider/SunDisc");
+                if (sh == null) sh = Shader.Find("ParaglidingSim/SunDisc");
+                if (sh != null && sh.isSupported)
+                {
+                    _sunDiscMat = new Material(sh);
+                    Mesh m = new Mesh();
+                    m.name = "SunDisc";
+                    m.vertices = new[] { new Vector3(-1f, -1f, 0f), new Vector3(1f, -1f, 0f), new Vector3(1f, 1f, 0f), new Vector3(-1f, 1f, 0f) };
+                    m.uv = new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f) };
+                    m.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+                    m.RecalculateBounds();
+                    _sunDisc = new GameObject("SunDisc");
+                    _sunDisc.AddComponent<MeshFilter>().sharedMesh = m;
+                    MeshRenderer mr = _sunDisc.AddComponent<MeshRenderer>();
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    mr.receiveShadows = false;
+                    mr.sharedMaterial = _sunDiscMat;
+                    if (_sky != null && _sky.HasProperty("_SunSize")) _sky.SetFloat("_SunSize", 0f);
+                }
+            }
+            Camera cam = Camera.main;
+            if (_sunDisc == null || cam == null) return;
+            const float far = 9000f;
+            _sunDisc.transform.position = cam.transform.position + dir.normalized * far;
+            _sunDisc.transform.rotation = Quaternion.LookRotation(dir.normalized, Vector3.up);
+            _sunDisc.transform.localScale = Vector3.one * far * 0.16f;       // disk ~1.2 derece, hale ~9 derece
+            float low = 1f - Mathf.Clamp01(sinEl * 2.4f);
+            _sunDiscMat.SetColor("_Color", Color.Lerp(new Color(1f, 0.87f, 0.36f), new Color(1f, 0.50f, 0.18f), low));
+            _sunDiscMat.SetColor("_Glow", Color.Lerp(new Color(1f, 0.82f, 0.48f), new Color(1f, 0.55f, 0.30f), low));
+            _sunDiscMat.SetFloat("_Power", Mathf.Clamp01(sinEl * 12f + 0.3f) * (1f - 0.9f * over));
+        }
 
         void UpdateSun(bool force)
         {
@@ -443,13 +488,15 @@ namespace ParaglidingSim
                 _sun.transform.rotation = Quaternion.LookRotation(-d, Vector3.up);
                 float k = Mathf.Clamp01(sinEl * 1.8f);
                 _sun.intensity = Mathf.Lerp(0.15f, 1.45f, k) * (1f - 0.65f * over);
-                // Öğle güneşi saf beyaz değil, sıcak sarıdır; alçaldıkça turuncuya döner.
-                _sun.color = Color.Lerp(new Color(1f, 0.58f, 0.32f), new Color(1f, 0.90f, 0.62f), Mathf.Clamp01(sinEl * 2.4f));
+                // Işık rengi beyaza yakın kalır: gökyüzü gölgelendiricisi bu rengi saçılımla çarptığı için sarı
+                // ışık ufku yeşile boyar. Güneşin sarı diski ayrı çizilir (SunDisc).
+                _sun.color = Color.Lerp(new Color(1f, 0.58f, 0.32f), new Color(1f, 0.97f, 0.90f), Mathf.Clamp01(sinEl * 2.4f));
+                UpdateSunDisc(dir, sinEl, over);
                 if (_sky != null)
                 {
                     if (_sky.HasProperty("_Exposure")) _sky.SetFloat("_Exposure", Mathf.Lerp(0.55f, 1.20f, k) * (1f - 0.45f * over));
                     if (_sky.HasProperty("_AtmosphereThickness"))
-                        _sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(1.6f, 1.08f, Mathf.Clamp01(sinEl * 2f)));
+                        _sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(1.6f, 0.98f, Mathf.Clamp01(sinEl * 2f)));
                     if (_sky.HasProperty("_SkyTint")) _sky.SetColor("_SkyTint", Color.Lerp(ClearSkyTint, StormSkyTint, over));
                 }
             }
@@ -1122,8 +1169,19 @@ namespace ParaglidingSim
                 float speedK = _sim != null && _sim.running ? Mathf.Clamp01(_sim.AirSpeedKmh / 65f) : 0f;
                 float ambient = 0.10f + 0.12f * Mathf.Clamp01(AirModel.WindKmh / 40f);
                 float turbK = _sim != null && _sim.running ? _sim.Turbulence : 0f;
-                _vario.wind = AirModel.WindSound ? Mathf.Clamp01(ambient + 0.75f * speedK * speedK + 0.25f * turbK) : 0f;
+                // Arka plandaki esinti kısık tutulur; asıl ses kanadın kendi sesidir (hava hızına bağlı akım
+                // hışırtısı, hatların ıslığı, kapanmada ve stolda kumaşın çırpınması).
+                _vario.wind = AirModel.WindSound ? Mathf.Clamp01(0.45f * ambient + 0.70f * speedK * speedK + 0.15f * turbK) : 0f;
                 _vario.windTone = speedK;
+                float flutter = 0f;
+                ParagliderWing wingNow = ParagliderWing.Instance;
+                if (AirModel.WindSound && wingNow != null && _sim != null && _sim.running && !wingNow.mainReleased)
+                {
+                    CanopyState cs = wingNow.canopyState;
+                    flutter = Mathf.Clamp01(Mathf.Max(Mathf.Max(cs.collapseLeft, cs.collapseRight) * 1.3f, Mathf.Max(cs.frontal, cs.stall)));
+                }
+                _vario.flutter = flutter;
+                _vario.lineHiss = AirModel.WindSound && wingNow != null && !wingNow.mainReleased ? speedK : 0f;
             }
         }
     }
@@ -1139,6 +1197,12 @@ namespace ParaglidingSim
         /// <summary>Rüzgâr sesi düzeyi 0..1 ve tizliği 0..1 (ana iş parçacığı günceller).</summary>
         public volatile float wind;
         public volatile float windTone;
+        /// <summary>Kumaş çırpınması 0..1 (kapanma / stol) ve hat ıslığı 0..1 (hava hızı).</summary>
+        public volatile float flutter;
+        public volatile float lineHiss;
+        float _flutterLevel, _hissLevel, _svLow, _svBand, _flapLp, _flapEnv;
+        double _flapPhase;
+        float _flapRate = 10f;
         uint _noise = 0x9E3779B9u;
         float _windLevel, _windLp1, _windLp2, _windHp, _gustLp;
         double _phase, _beep;
@@ -1162,19 +1226,47 @@ namespace ParaglidingSim
             float lpK = 1f - Mathf.Exp(-2f * Mathf.PI * cut / _rate);
             float hpK = 1f - Mathf.Exp(-2f * Mathf.PI * 70f / _rate);
             float gustK = 1f - Mathf.Exp(-2f * Mathf.PI * 0.6f / _rate);
+            float hissTarget = lineHiss, flutterTarget = flutter;
+            float svK = 2f * Mathf.Sin(Mathf.PI * Mathf.Lerp(1300f, 3300f, tone) / _rate);
+            float flapK = 1f - Mathf.Exp(-2f * Mathf.PI * 650f / _rate);
             for (int i = 0; i < frames; i++)
             {
                 // ---- Rüzgâr: süzülmüş gürültü, düzeyi saniyeler içinde kendiliğinden dalgalanır ----
                 _noise ^= _noise << 13; _noise ^= _noise >> 17; _noise ^= _noise << 5;
                 float white = (_noise & 0xFFFFFF) / 8388608f - 1f;
                 _windLevel += (windTarget - _windLevel) * 0.00008f;
-                if (_windLevel > 0.0005f)
+                if (_windLevel > 0.0005f || flutterTarget > 0.01f || _flutterLevel > 0.01f)
                 {
                     _gustLp += (white - _gustLp) * gustK;                 // çok yavaş gürültü: esinti dalgası
                     _windLp1 += (white - _windLp1) * lpK;
                     _windLp2 += (_windLp1 - _windLp2) * lpK;              // iki kutuplu alçak geçiren
                     _windHp += (_windLp2 - _windHp) * hpK;                // en alttaki gümbürtüyü at
-                    float wsamp = (_windLp2 - _windHp) * _windLevel * (1f + 28f * _gustLp) * 0.55f;
+                    float wsamp = (_windLp2 - _windHp) * _windLevel * (1f + 28f * _gustLp) * 0.34f;
+                    // ---- Hat ıslığı: hatların arkasındaki girdaplar dar bantlı, hızla tizleşen bir ıslık verir ----
+                    _hissLevel += (hissTarget - _hissLevel) * 0.00008f;
+                    if (_hissLevel > 0.02f)
+                    {
+                        float high = white - _svLow - 0.10f * _svBand;
+                        _svBand += svK * high;
+                        _svLow += svK * _svBand;
+                        wsamp += _svBand * _hissLevel * _hissLevel * 0.010f * (1f + 14f * _gustLp);
+                    }
+                    // ---- Kumaş çırpınması: sönen kumaş saniyede ~10 kez şaklar (boğuk, düzensiz darbeler) ----
+                    _flutterLevel += (flutterTarget - _flutterLevel) * 0.0004f;
+                    if (_flutterLevel > 0.01f)
+                    {
+                        _flapPhase += _flapRate / _rate;
+                        if (_flapPhase >= 1.0)
+                        {
+                            _flapPhase -= 1.0;
+                            _flapRate = 7f + 9f * ((_noise >> 8) & 0xFF) / 255f;        // her şaklama farklı aralıkta
+                            _flapEnv = 0.6f + 0.4f * ((_noise >> 16) & 0xFF) / 255f;
+                        }
+                        float ph = (float)_flapPhase;
+                        float env = _flapEnv * Mathf.Exp(-ph * 9f);                     // ani vuruş, hızlı sönüş
+                        _flapLp += (white - _flapLp) * flapK;
+                        wsamp += _flapLp * env * _flutterLevel * 1.6f;
+                    }
                     if (wsamp > 0.5f) wsamp = 0.5f; else if (wsamp < -0.5f) wsamp = -0.5f;
                     int wo = i * channels;
                     for (int ch = 0; ch < channels; ch++) data[wo + ch] += wsamp;
