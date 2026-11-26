@@ -65,7 +65,7 @@ Ortak gölgelendirici değerleri betikten gelir: `_PgSunDir`, `_PgSunLight`, `_P
   y 1600-1602) üretir; deniz dibi (kıyıdan uzaklaştıkça derinleşen) orada eklenir.
 - Bilinen noktalar (yerel x, z): Babadağ zirvesi 2730, -1080 (veride 1937 m); 1700 m pisti 1800, -90;
   başlangıç 1581, 183 (yön 321°, yerden 110 m = ~1700 m irtifa); Ölüdeniz -2310, 900; Hisarönü -1520, 3667;
-  Ovacık 179, 4556; teleferik alt istasyonu -250, 2700.
+  Ovacık 179, 4556; teleferik alt istasyonu -1576, 723 (Ölüdeniz'in üstü, ~250 m; hat pistten 284° yönünde iner).
 - **Gerçek olan:** arazi biçimi, kıyı, yerleşimlerin yeri. **Üretilmiş olan:** bitki örtüsü (yüksekliğe / eğime
   göre renk), binalar, oteller, yollar, deniz dibi, teleferik güzergâhı ve bina biçimleri, pistin tam yeri
   (veride 1700 m'deki en düz sırt noktası seçildi).

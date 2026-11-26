@@ -869,11 +869,14 @@ namespace ParaglidingSim
             Quad(v, t, a0, a1, b1, b0); Quad(v, t, a1, a2, b2, b1); Quad(v, t, a2, a3, b3, b2); Quad(v, t, a3, a0, b0, b3);
         }
 
-        /// <summary>Teleferiğin alt istasyonu (Ovacık tarafı) ve 1700 m üst istasyonu; hat bu ikisi arasında düz gider.</summary>
-        public static readonly Vector3 CableBase = new Vector3(-250f, 0f, 2700f);
+        /// <summary>
+        /// Teleferiğin alt istasyonu: Ölüdeniz'in üstünde, dağın batı yamacında (~250 m). Hat buradan 1700 m
+        /// üst istasyonuna düz çıkar; pistten bakınca hat batı-kuzeybatıya (284°), lagüne doğru iner.
+        /// </summary>
+        public static readonly Vector3 CableBase = new Vector3(-1576f, 0f, 723f);
 
         /// <summary>
-        /// Babadağ teleferiği ve 1700 m tesisi. Hat alt istasyondan (Ovacık tarafı, ~375 m) 1700 m pistinin
+        /// Babadağ teleferiği ve 1700 m tesisi. Hat alt istasyondan (Ölüdeniz'in üstü, ~250 m) 1700 m pistinin
         /// yanındaki üst istasyona düz çıkar; yolda ~1200 m'de ara istasyon vardır. Direkler araziye göre
         /// yerleşir ve halatı yerden yüksekte tutar; halat direkler arasında hafifçe sarkar, üstünde aralıklı
         /// kabinler asılıdır. Üstte: istasyon binası, camlı restoran ve seyir terası, kalkış pisti (yeşil halı)
@@ -934,21 +937,12 @@ namespace ParaglidingSim
                 if (i == mid) continue;
                 Vector3 g = ground(len * i / spans);
                 float hgt = top[i].y - g.y;
-                // Kafes direk: aşağıda geniş, yukarıda dar dört ayak ve tepede halat kolu.
-                for (int c = 0; c < 4; c++)
-                {
-                    float sx = c < 2 ? -1f : 1f, sz = c % 2 == 0 ? -1f : 1f;
-                    Beam(steelV, steelT, g + dir * (sx * 2.6f) + perp * (sz * 2.6f) - Vector3.up, top[i] + dir * (sx * 0.5f) + perp * (sz * 0.5f), 0.22f);
-                }
-                for (float f = 0.25f; f < 0.95f; f += 0.25f)
-                {
-                    float w = Mathf.Lerp(2.6f, 0.5f, f);
-                    Vector3 cpt = Vector3.Lerp(g, top[i], f);
-                    Beam(steelV, steelT, cpt + dir * w + perp * w, cpt - dir * w + perp * w, 0.10f);
-                    Beam(steelV, steelT, cpt - dir * w + perp * w, cpt - dir * w - perp * w, 0.10f);
-                    Beam(steelV, steelT, cpt - dir * w - perp * w, cpt + dir * w - perp * w, 0.10f);
-                    Beam(steelV, steelT, cpt + dir * w - perp * w, cpt + dir * w + perp * w, 0.10f);
-                }
+                // Boru direk: aşağıda kalın, yukarı doğru incelen tek gövde; tepede halat kolu ve makara kirişleri.
+                Vector3 midp = Vector3.Lerp(g, top[i], 0.5f);
+                Beam(steelV, steelT, g - Vector3.up * 1.5f, midp, 0.62f);
+                Beam(steelV, steelT, midp, top[i], 0.46f);
+                Beam(steelV, steelT, top[i] - perp * 3.6f - dir * 2.6f, top[i] - perp * 3.6f + dir * 2.6f, 0.16f);
+                Beam(steelV, steelT, top[i] + perp * 3.6f - dir * 2.6f, top[i] + perp * 3.6f + dir * 2.6f, 0.16f);
                 Beam(steelV, steelT, top[i] - perp * 4.2f, top[i] + perp * 4.2f, 0.28f);
                 if (hgt > 30f) Box(redV, redT, top[i] + Vector3.up * 0.4f, 0.5f, 0.5f, 0.5f, 0f);       // uyarı lambası
             }
@@ -983,7 +977,7 @@ namespace ParaglidingSim
                         Beam(steelV, steelT, hang, hang - Vector3.up * 2.4f, 0.06f);
                         Vector3 cab = hang - Vector3.up * 4.9f;
                         Box(cabinV, cabinT, cab, 1.15f, 2.5f, 1.25f, yaw);
-                        Box(glassV, glassT, cab + Vector3.up * 1.0f, 1.19f, 1.05f, 1.29f, yaw);
+                        Box(glassV, glassT, cab + Vector3.up * 0.75f, 1.19f, 1.45f, 1.29f, yaw);
                     }
                     cabinAt += 140f;
                 }
@@ -1051,7 +1045,7 @@ namespace ParaglidingSim
             GameObject root = new GameObject("CableCar");
             Emit("Steel", steelV, steelT, new Color(0.62f, 0.64f, 0.67f), root.transform);
             Emit("Cables", cableV, cableT, new Color(0.20f, 0.20f, 0.22f), root.transform);
-            Emit("Cabins", cabinV, cabinT, new Color(0.93f, 0.93f, 0.95f), root.transform);
+            Emit("Cabins", cabinV, cabinT, new Color(0.10f, 0.36f, 0.78f), root.transform);
             Emit("Glass", glassV, glassT, new Color(0.16f, 0.24f, 0.32f), root.transform);
             Emit("StationWalls", wallV, wallT, new Color(0.84f, 0.83f, 0.80f), root.transform);
             Emit("StationRoofs", roofV, roofT, new Color(0.34f, 0.37f, 0.42f), root.transform);
