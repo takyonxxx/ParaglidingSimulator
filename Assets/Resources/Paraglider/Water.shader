@@ -105,6 +105,7 @@ Shader "ParaglidingSim/Water"
 
                 float haze = 1.0 - exp(-dist / max(_HazeDistance, 1.0));
                 c = lerp(c, _PgHaze.rgb, saturate(haze * 0.62));
+                c = lerp(c, _PgHaze.rgb, smoothstep(16000.0, 52000.0, dist));
                 return fixed4(c, 1);
             }
             ENDCG

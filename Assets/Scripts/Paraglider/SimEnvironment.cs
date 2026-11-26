@@ -72,11 +72,30 @@ namespace ParaglidingSim
             for (int i = 0; i < _dem.Length; i++) _dem[i] = (raw[2 * i] | (raw[2 * i + 1] << 8)) / 20f - 50f;
         }
 
-        /// <summary>Gerçek arazi: yükseklik haritasından iki yönlü doğrusal ara değer. Harita dışında kenar değeri.</summary>
+        /// <summary>Harita kenarının dışında arazinin denize indiği kuşağın genişliği (m).</summary>
+        public const float SkirtM = 5000f;
+
+        /// <summary>
+        /// Gerçek arazi: yükseklik haritasından iki yönlü doğrusal ara değer. Haritanın dışında veri yoktur:
+        /// kenardaki yükseklik dışarı doğru yumuşakça deniz seviyesinin altına iner (kara kesilmiş gibi
+        /// bitmez, uzakta denize karışır); deniz kenarlarında dip olduğu gibi sürer.
+        /// </summary>
         static float RawHeightAndGully(float x, float z, out float gully)
         {
             gully = 0f;
             if (_dem == null) LoadDem();
+            float halfMap = TerrainSize * 0.5f;
+            float scale = Mathf.Max(Mathf.Abs(x), Mathf.Abs(z)) / halfMap;
+            if (scale > 1f)
+            {
+                float g0;
+                float edge = RawHeightAndGully(x / scale * 0.9999f, z / scale * 0.9999f, out g0);
+                float t = Mathf.Clamp01((scale - 1f) * halfMap / SkirtM);
+                t = t * t * (3f - 2f * t);
+                // Hafif dalgalı iniş: düz bir rampa gibi görünmesin.
+                float wob = 1f + 0.18f * (Mathf.PerlinNoise(x * 0.0007f + 40f, z * 0.0007f + 90f) - 0.5f) * Mathf.Sin(Mathf.PI * t);
+                return Mathf.Lerp(edge, Mathf.Min(edge, -8f), t) * (edge > 0f ? wob : 1f);
+            }
             float step = TerrainSize / Grid;
             float gx = Mathf.Clamp((x + TerrainSize * 0.5f) / step, 0f, Grid - 0.001f);
             float gz = Mathf.Clamp((z + TerrainSize * 0.5f) / step, 0f, Grid - 0.001f);
@@ -362,17 +381,28 @@ namespace ParaglidingSim
                     if (col[a].r <= 0f && col[b].r <= 0f && col[c].r <= 0f && col[d].r <= 0f) continue;
                     tr.Add(a); tr.Add(c); tr.Add(b); tr.Add(b); tr.Add(c); tr.Add(d);
                 }
-            // Açık deniz: batı kenarının ötesi (z <= 2600) ve güney kenarının ötesi (x <= -3000).
-            const float far = 34000f;
+            // Haritanın dışı: dört yanda ufka kadar kesintisiz deniz. Kara kenarlarında arazi eteği bunun
+            // üstünde kalır ve dışarı doğru denize iner; böylece ne deniz ne kara düz bir çizgiyle kesilir.
+            const float far = 60000f;
             System.Action<float, float, float, float> slab = (x0, z0, x1, z1) =>
             {
-                int i0 = v.Count;
-                v.Add(new Vector3(x0, 0f, z0)); v.Add(new Vector3(x1, 0f, z0)); v.Add(new Vector3(x1, 0f, z1)); v.Add(new Vector3(x0, 0f, z1));
-                for (int q = 0; q < 4; q++) col.Add(new Color(1f, 0f, 0f, 1f));
-                tr.Add(i0); tr.Add(i0 + 2); tr.Add(i0 + 1); tr.Add(i0); tr.Add(i0 + 3); tr.Add(i0 + 2);
+                // Uzun levhalar parçalara bölünür: çok büyük üçgenlerde pus ve dalga hesabı bozulur.
+                const int parts = 6;
+                for (int px = 0; px < parts; px++)
+                    for (int pz = 0; pz < parts; pz++)
+                    {
+                        float ax = Mathf.Lerp(x0, x1, px / (float)parts), bx = Mathf.Lerp(x0, x1, (px + 1) / (float)parts);
+                        float az = Mathf.Lerp(z0, z1, pz / (float)parts), bz = Mathf.Lerp(z0, z1, (pz + 1) / (float)parts);
+                        int i0 = v.Count;
+                        v.Add(new Vector3(ax, 0f, az)); v.Add(new Vector3(bx, 0f, az)); v.Add(new Vector3(bx, 0f, bz)); v.Add(new Vector3(ax, 0f, bz));
+                        for (int q = 0; q < 4; q++) col.Add(new Color(1f, 0f, 0f, 1f));
+                        tr.Add(i0); tr.Add(i0 + 2); tr.Add(i0 + 1); tr.Add(i0); tr.Add(i0 + 3); tr.Add(i0 + 2);
+                    }
             };
-            slab(-far, -far, -half, 2600f);
-            slab(-half, -far, -3000f, -half);
+            slab(-far, -far, -half, far);          // batı
+            slab(half, -far, far, far);            // doğu
+            slab(-half, -far, half, -half);        // güney
+            slab(-half, half, half, far);          // kuzey
             Mesh m = new Mesh();
             m.name = "Sea";
             m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
@@ -566,6 +596,7 @@ namespace ParaglidingSim
             Shader.SetGlobalVector("_PgSunDir", new Vector4(0.2f, 0.9f, -0.3f, 0f));
             PickVillages();
             BuildTerrain();
+            BuildSkirt();
             BuildSea();
             BuildWater();
             BuildSettlements();
@@ -584,7 +615,7 @@ namespace ParaglidingSim
             Camera cam = Camera.main;
             if (cam != null)
             {
-                cam.farClipPlane = 30000f;                 // açık deniz ufka kadar görünsün
+                cam.farClipPlane = 60000f;                 // açık deniz ufka kadar görünsün
                 OrbitCamera orbit = cam.GetComponent<OrbitCamera>();
                 if (orbit != null)
                 {
@@ -1477,6 +1508,58 @@ namespace ParaglidingSim
             Emit("Pines", pineV, pineT, new Color(0.11f, 0.26f, 0.15f), root.transform);
             Emit("Rocks", rockV, rockT, new Color(0.58f, 0.55f, 0.50f), root.transform);
             Emit("RocksDark", rock2V, rock2T, new Color(0.42f, 0.39f, 0.36f), root.transform);
+        }
+
+        /// <summary>
+        /// Arazi eteği: harita kenarından dışarı doğru uzanan, kenardaki yükseklikten denize inen kuşak.
+        /// Yükseklikleri Height verir (harita dışı kuralı); rengi arazi dokusunun kenar pikselidir.
+        /// </summary>
+        static void BuildSkirt()
+        {
+            GameObject terrain = GameObject.Find("Terrain");
+            if (terrain == null) return;
+            const int rings = 10, perSide = 100;
+            int loop = perSide * 4;
+            float half = TerrainSize * 0.5f;
+            Vector3[] v = new Vector3[loop * (rings + 1)];
+            Vector2[] uv = new Vector2[v.Length];
+            for (int i = 0; i < loop; i++)
+            {
+                int side = i / perSide;
+                float f = (i % perSide) / (float)perSide * 2f - 1f;
+                // Kenar boyunca saat yönünde dolaş: güney, doğu, kuzey, batı.
+                float ex = side == 0 ? f : side == 1 ? 1f : side == 2 ? -f : -1f;
+                float ez = side == 0 ? -1f : side == 1 ? f : side == 2 ? 1f : -f;
+                for (int r = 0; r <= rings; r++)
+                {
+                    float t = r / (float)rings;
+                    float sc = 1f + t * t * (SkirtM * 1.15f / half) + (r == 0 ? 0f : 0.0005f);    // kenara yakın halkalar sık
+                    float x = ex * half * sc, z = ez * half * sc;
+                    v[r * loop + i] = new Vector3(x, r == 0 ? Mathf.Max(Height(ex * half, ez * half), MeshHeight(ex * half * 0.9999f, ez * half * 0.9999f)) : Height(x, z), z);
+                    uv[r * loop + i] = new Vector2(Mathf.Clamp01(0.5f + 0.5f * ex), Mathf.Clamp01(0.5f + 0.5f * ez));
+                }
+            }
+            int[] tr = new int[loop * rings * 6];
+            int k = 0;
+            for (int r = 0; r < rings; r++)
+                for (int i = 0; i < loop; i++)
+                {
+                    int a = r * loop + i, b = r * loop + (i + 1) % loop, c = a + loop, d = b + loop;
+                    tr[k++] = a; tr[k++] = c; tr[k++] = b; tr[k++] = b; tr[k++] = c; tr[k++] = d;
+                }
+            Mesh m = new Mesh();
+            m.name = "TerrainSkirt";
+            m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            m.vertices = v;
+            m.uv = uv;
+            m.triangles = tr;
+            m.RecalculateNormals();
+            m.RecalculateBounds();
+            GameObject go = new GameObject("TerrainSkirt");
+            go.AddComponent<MeshFilter>().sharedMesh = m;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.sharedMaterial = terrain.GetComponent<MeshRenderer>().sharedMaterial;
         }
 
         static void BuildTerrain()
