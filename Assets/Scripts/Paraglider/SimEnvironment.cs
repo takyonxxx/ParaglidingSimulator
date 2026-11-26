@@ -870,17 +870,18 @@ namespace ParaglidingSim
         }
 
         /// <summary>
-        /// Teleferiğin alt istasyonu: Ölüdeniz'in üstünde, dağın batı yamacında (~250 m). Hat buradan 1700 m
-        /// üst istasyonuna düz çıkar; pistten bakınca hat batı-kuzeybatıya (284°), lagüne doğru iner.
+        /// Teleferik iki bölümdür. Üst bölüm 1700 m pistinden sırtın eğim hattı boyunca (uçuşun başladığı
+        /// yerin tam altından, 321°) 1200 m ara istasyonuna iner. Alt bölüm ara istasyondan hafifçe sola
+        /// (293°) dönerek Ölüdeniz - Hisarönü arasındaki alt istasyona (~290 m) iner.
         /// </summary>
-        public static readonly Vector3 CableBase = new Vector3(-1576f, 0f, 723f);
+        public static readonly Vector3 CableBase = new Vector3(-1200f, 0f, 1900f);
+        public static readonly Vector3 CableMid = new Vector3(904f, 1200f, 1017f);
 
         /// <summary>
-        /// Babadağ teleferiği ve 1700 m tesisi. Hat alt istasyondan (Ölüdeniz'in üstü, ~250 m) 1700 m pistinin
-        /// yanındaki üst istasyona düz çıkar; yolda ~1200 m'de ara istasyon vardır. Direkler araziye göre
-        /// yerleşir ve halatı yerden yüksekte tutar; halat direkler arasında hafifçe sarkar, üstünde aralıklı
-        /// kabinler asılıdır. Üstte: istasyon binası, camlı restoran ve seyir terası, kalkış pisti (yeşil halı)
-        /// ve rüzgâr tulumu. Güzergâh ve bina biçimleri yaklaşıktır.
+        /// Babadağ teleferiği ve 1700 m tesisi. Direkler araziye göre yerleşir ve halatı yerden yüksekte
+        /// tutar; halat direkler arasında hafifçe sarkar, üstünde aralıklı kabinler asılıdır. Üstte: istasyon
+        /// binası, camlı restoran ve seyir terası, kalkış pisti (yeşil halı) ve rüzgâr tulumu. Güzergâh ve
+        /// bina biçimleri yaklaşıktır.
         /// </summary>
         static void BuildCableCar()
         {
@@ -895,55 +896,62 @@ namespace ParaglidingSim
             var redV = new System.Collections.Generic.List<Vector3>(); var redT = new System.Collections.Generic.List<int>();
 
             Vector3 lo = new Vector3(CableBase.x, Height(CableBase.x, CableBase.z), CableBase.z);
-            // Üst istasyon: pistin 70 m gerisinde (hattın geldiği yönde), pistle aynı sırtta.
-            Vector3 flat = new Vector3(Takeoff1700.x - lo.x, 0f, Takeoff1700.z - lo.z);
-            float fullLen = flat.magnitude;
-            Vector3 dir = flat / fullLen;
+            Vector3 midFlat = new Vector3(CableMid.x, 0f, CableMid.z);
+            // Bölüm yönleri (yatay): alt bölüm alt istasyondan ara istasyona, üst bölüm ara istasyondan piste.
+            Vector3 d1 = new Vector3(midFlat.x - lo.x, 0f, midFlat.z - lo.z);
+            float len1 = d1.magnitude;
+            d1 /= len1;
+            Vector3 d2 = new Vector3(Takeoff1700.x - midFlat.x, 0f, Takeoff1700.z - midFlat.z);
+            float len2 = d2.magnitude - 70f;                   // üst istasyon pistin 70 m altında, aynı sırtta
+            d2 /= d2.magnitude;
+            // Üst bölümün yönü hattın tepedeki yönüdür: istasyon, tesis ve kabinler buna göre döner.
+            Vector3 dir = d2;
             Vector3 perp = new Vector3(dir.z, 0f, -dir.x);
-            float len = fullLen - 70f;
             float yaw = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
+            float len = len1 + len2;
             System.Func<float, Vector3> ground = dd =>
             {
-                Vector3 q = lo + dir * dd;
+                Vector3 q = dd <= len1 ? lo + d1 * dd : midFlat + d2 * (dd - len1);
                 q.y = Height(q.x, q.z);
                 return q;
             };
 
-            // ---- Direkler: ~170 m aralıkla; ara istasyon 1200 m'ye en yakın direğin yerindedir ----
-            int spans = Mathf.Max(2, Mathf.RoundToInt(len / 170f));
-            Vector3[] top = new Vector3[spans + 1];
-            int mid = 1; float midErr = 1e9f;
+            // ---- Direkler: ~170 m aralıkla; ara istasyon iki bölümün birleştiği yerdedir ----
+            int spans1 = Mathf.Max(2, Mathf.RoundToInt(len1 / 170f)), spans2 = Mathf.Max(2, Mathf.RoundToInt(len2 / 170f));
+            int spans = spans1 + spans2, mid = spans1;
+            float[] at = new float[spans + 1];
             for (int i = 0; i <= spans; i++)
-            {
-                Vector3 g = ground(len * i / spans);
-                top[i] = g + Vector3.up * (i == 0 || i == spans ? 9f : 24f);
-                if (i > 0 && i < spans && Mathf.Abs(g.y - 1200f) < midErr) { midErr = Mathf.Abs(g.y - 1200f); mid = i; }
-            }
-            top[mid] = ground(len * mid / spans) + Vector3.up * 9f;
-            // Halat arazinin bombesine sürtmesin: iki direğin ortasında yer halata 9 m'den yakınsa direkler yükselir.
+                at[i] = i <= spans1 ? len1 * i / spans1 : len1 + len2 * (i - spans1) / spans2;
+            Vector3[] top = new Vector3[spans + 1];
+            for (int i = 0; i <= spans; i++)
+                top[i] = ground(at[i]) + Vector3.up * (i == 0 || i == spans || i == mid ? 9f : 24f);
+            // Halat arazinin bombesine sürtmesin: iki direğin ortasında yer halata 12 m'den yakınsa direkler yükselir.
             for (int pass = 0; pass < 4; pass++)
                 for (int i = 0; i < spans; i++)
                 {
-                    Vector3 gm = ground(len * (i + 0.5f) / spans);
-                    float need = gm.y + 9f + 3f - 0.5f * (top[i].y + top[i + 1].y);
+                    Vector3 gm = ground(0.5f * (at[i] + at[i + 1]));
+                    float need = gm.y + 12f - 0.5f * (top[i].y + top[i + 1].y);
                     if (need > 0f)
                     {
-                        if (i != 0 && i != mid) top[i].y += need; else top[i + 1].y += need;
-                        if (i + 1 != spans && i + 1 != mid) top[i + 1].y += need; else top[i].y += need;
+                        bool fixA = i == 0 || i == mid, fixB = i + 1 == spans || i + 1 == mid;
+                        if (!fixA) top[i].y += fixB ? 2f * need : need;
+                        if (!fixB) top[i + 1].y += fixA ? 2f * need : need;
                     }
                 }
             for (int i = 1; i < spans; i++)
             {
                 if (i == mid) continue;
-                Vector3 g = ground(len * i / spans);
+                Vector3 g = ground(at[i]);
                 float hgt = top[i].y - g.y;
+                Vector3 pd = i < mid ? d1 : d2;
+                Vector3 pp = new Vector3(pd.z, 0f, -pd.x);
                 // Boru direk: aşağıda kalın, yukarı doğru incelen tek gövde; tepede halat kolu ve makara kirişleri.
                 Vector3 midp = Vector3.Lerp(g, top[i], 0.5f);
                 Beam(steelV, steelT, g - Vector3.up * 1.5f, midp, 0.62f);
                 Beam(steelV, steelT, midp, top[i], 0.46f);
-                Beam(steelV, steelT, top[i] - perp * 3.6f - dir * 2.6f, top[i] - perp * 3.6f + dir * 2.6f, 0.16f);
-                Beam(steelV, steelT, top[i] + perp * 3.6f - dir * 2.6f, top[i] + perp * 3.6f + dir * 2.6f, 0.16f);
-                Beam(steelV, steelT, top[i] - perp * 4.2f, top[i] + perp * 4.2f, 0.28f);
+                Beam(steelV, steelT, top[i] - pp * 3.6f - pd * 2.6f, top[i] - pp * 3.6f + pd * 2.6f, 0.16f);
+                Beam(steelV, steelT, top[i] + pp * 3.6f - pd * 2.6f, top[i] + pp * 3.6f + pd * 2.6f, 0.16f);
+                Beam(steelV, steelT, top[i] - pp * 4.2f, top[i] + pp * 4.2f, 0.28f);
                 if (hgt > 30f) Box(redV, redT, top[i] + Vector3.up * 0.4f, 0.5f, 0.5f, 0.5f, 0f);       // uyarı lambası
             }
 
@@ -952,11 +960,14 @@ namespace ParaglidingSim
             for (int i = 0; i < spans; i++)
             {
                 const int seg = 8;
+                Vector3 sd = i < mid ? d1 : d2;
+                Vector3 sp = new Vector3(sd.z, 0f, -sd.x);
+                float syaw = Mathf.Atan2(sd.x, sd.z) * Mathf.Rad2Deg;
                 float spanLen = (top[i + 1] - top[i]).magnitude;
                 float sag = 0.018f * spanLen;
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    Vector3 off = perp * (side * 3.6f);
+                    Vector3 off = sp * (side * 3.6f);
                     Vector3 prev = top[i] + off;
                     for (int q = 1; q <= seg; q++)
                     {
@@ -973,30 +984,32 @@ namespace ParaglidingSim
                     for (int side = -1; side <= 1; side += 2)
                     {
                         float ff = Mathf.Clamp01(f + (side > 0 ? 0f : 0.5f * 140f / spanLen));
-                        Vector3 hang = Vector3.Lerp(top[i], top[i + 1], ff) + perp * (side * 3.6f) - Vector3.up * (sag * 4f * ff * (1f - ff));
+                        Vector3 hang = Vector3.Lerp(top[i], top[i + 1], ff) + sp * (side * 3.6f) - Vector3.up * (sag * 4f * ff * (1f - ff));
                         Beam(steelV, steelT, hang, hang - Vector3.up * 2.4f, 0.06f);
                         Vector3 cab = hang - Vector3.up * 4.9f;
-                        Box(cabinV, cabinT, cab, 1.15f, 2.5f, 1.25f, yaw);
-                        Box(glassV, glassT, cab + Vector3.up * 0.75f, 1.19f, 1.45f, 1.29f, yaw);
+                        Box(cabinV, cabinT, cab, 1.15f, 2.5f, 1.25f, syaw);
+                        Box(glassV, glassT, cab + Vector3.up * 0.75f, 1.19f, 1.45f, 1.29f, syaw);
                     }
                     cabinAt += 140f;
                 }
                 cabinAt -= spanLen;
             }
 
-            // ---- İstasyonlar: beton gövde, hattın geçtiği açık ağız, eğik çatı ----
-            System.Action<Vector3, float, bool> station = (g, scale, big) =>
+            // ---- İstasyonlar: beton gövde, camlı kuşak, eğik çatı; her biri hattın oradaki yönüne döner ----
+            System.Action<Vector3, float, bool, Vector3> station = (g, scale, big, sdir) =>
             {
+                float syaw = Mathf.Atan2(sdir.x, sdir.z) * Mathf.Rad2Deg;
+                Vector3 sperp = new Vector3(sdir.z, 0f, -sdir.x);
                 Vector3 bp = new Vector3(g.x, g.y - 1.2f, g.z);
-                Box(wallV, wallT, bp, 9f * scale, 7.5f, 16f * scale, yaw);
-                Box(glassV, glassT, bp + Vector3.up * 3.0f, 9.08f * scale, 2.6f, 16.08f * scale, yaw);
-                Roof(roofV, roofT, bp + Vector3.up * 7.5f, 9f * scale, 2.2f, 16f * scale, yaw);
-                if (big) Box(wallV, wallT, bp + perp * (15f * scale), 5f, 4.5f, 9f, yaw);        // bilet / giriş binası
+                Box(wallV, wallT, bp, 9f * scale, 7.5f, 16f * scale, syaw);
+                Box(glassV, glassT, bp + Vector3.up * 3.0f, 9.08f * scale, 2.6f, 16.08f * scale, syaw);
+                Roof(roofV, roofT, bp + Vector3.up * 7.5f, 9f * scale, 2.2f, 16f * scale, syaw);
+                if (big) Box(wallV, wallT, bp + sperp * (15f * scale), 5f, 4.5f, 9f, syaw);       // bilet / giriş binası
             };
-            station(lo, 1.1f, true);
-            station(ground(len * mid / spans), 0.8f, false);
+            station(lo, 1.1f, true, d1);
+            station(ground(at[mid]), 0.9f, false, (d1 + d2).normalized);
             Vector3 hi = ground(len);
-            station(hi, 1.0f, false);
+            station(hi, 1.0f, false, d2);
 
             // ---- 1700 m tesisi: camlı restoran, seyir terası, korkuluk ----
             Vector3 rest = hi + perp * 34f + dir * 6f;

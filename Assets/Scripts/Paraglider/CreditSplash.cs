@@ -13,7 +13,7 @@ namespace ParaglidingSim
     /// </summary>
     public class CreditSplash : MonoBehaviour
     {
-        const float FadeIn = 0.32f, Hold = 0.12f, FadeOut = 0.75f;
+        const float FadeIn = 0.20f, Hold = 0f, FadeOut = 0.45f;
 
         static System.Action _build;
         float _t;
@@ -40,7 +40,7 @@ namespace ParaglidingSim
         {
             // Kurulum karesi çok uzun sürer: o karenin süresi yazının süresinden sayılmaz.
             _t += Mathf.Min(Time.unscaledDeltaTime, 0.05f);
-            if (!_built && _t >= FadeIn + 0.04f)
+            if (!_built && _t >= FadeIn)
             {
                 _built = true;
                 System.Action b = _build;
