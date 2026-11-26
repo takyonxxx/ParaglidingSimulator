@@ -95,9 +95,16 @@ namespace ParaglidingSim
                 float edge = RawHeightAndGully(x / scale * 0.9999f, z / scale * 0.9999f, out g0);
                 float t = Mathf.Clamp01((scale - 1f) * halfMap / SkirtM);
                 t = t * t * (3f - 2f * t);
-                // Hafif dalgalı iniş: düz bir rampa gibi görünmesin.
-                float wob = 1f + 0.18f * (Mathf.PerlinNoise(x * 0.0007f + 40f, z * 0.0007f + 90f) - 0.5f) * Mathf.Sin(Mathf.PI * t);
-                return Mathf.Lerp(edge, Mathf.Min(edge, -8f), t) * (edge > 0f ? wob : 1f);
+                float baseH = Mathf.Lerp(edge, Mathf.Min(edge, -8f), t);
+                if (edge <= 0f) return baseH;
+                // Kara kenarının ötesi düz bir rampa değildir: uzaklaştıkça alçalan tepeler ve vadiler (üretilmiş;
+                // gerçek arazi değil). Tepeler harita kenarında ve denize varışta sıfırlanır, böylece ek yeri olmaz.
+                float env = Mathf.Sin(Mathf.PI * Mathf.Clamp01((scale - 1f) * halfMap / SkirtM));
+                env = Mathf.Sqrt(Mathf.Max(0f, env));
+                float hills = 190f * (Mathf.PerlinNoise(x * 0.00055f + 40f, z * 0.00055f + 90f) - 0.42f)
+                              + 80f * (Mathf.PerlinNoise(x * 0.0017f + 7f, z * 0.0017f + 3f) - 0.5f)
+                              + 26f * (Mathf.PerlinNoise(x * 0.0052f + 21f, z * 0.0052f + 55f) - 0.5f);
+                return baseH + hills * env * Mathf.Clamp01(0.35f + edge / 500f);
             }
             float step = TerrainSize / Grid;
             float gx = Mathf.Clamp((x + TerrainSize * 0.5f) / step, 0f, Grid - 0.001f);
@@ -1637,11 +1644,12 @@ namespace ParaglidingSim
         {
             GameObject terrain = GameObject.Find("Terrain");
             if (terrain == null) return;
-            const int rings = 10, perSide = 100;
+            const int rings = 22, perSide = 180;
             int loop = perSide * 4;
             float half = TerrainSize * 0.5f;
             Vector3[] v = new Vector3[loop * (rings + 1)];
             Vector2[] uv = new Vector2[v.Length];
+            const float tile = 2600f;                       // doku bu aralıkla (aynalanarak) yinelenir
             for (int i = 0; i < loop; i++)
             {
                 int side = i / perSide;
@@ -1652,10 +1660,10 @@ namespace ParaglidingSim
                 for (int r = 0; r <= rings; r++)
                 {
                     float t = r / (float)rings;
-                    float sc = 1f + t * t * (SkirtM * 1.15f / half) + (r == 0 ? 0f : 0.0005f);    // kenara yakın halkalar sık
+                    float sc = 1f + Mathf.Pow(t, 1.5f) * (SkirtM * 1.15f / half) + (r == 0 ? 0f : 0.0005f);
                     float x = ex * half * sc, z = ez * half * sc;
                     v[r * loop + i] = new Vector3(x, r == 0 ? Mathf.Max(Height(ex * half, ez * half), MeshHeight(ex * half * 0.9999f, ez * half * 0.9999f)) : Height(x, z), z);
-                    uv[r * loop + i] = new Vector2(Mathf.Clamp01(0.5f + 0.5f * ex), Mathf.Clamp01(0.5f + 0.5f * ez));
+                    uv[r * loop + i] = new Vector2(x / tile, z / tile);
                 }
             }
             int[] tr = new int[loop * rings * 6];
@@ -1678,7 +1686,34 @@ namespace ParaglidingSim
             go.AddComponent<MeshFilter>().sharedMesh = m;
             MeshRenderer mr = go.AddComponent<MeshRenderer>();
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            mr.sharedMaterial = terrain.GetComponent<MeshRenderer>().sharedMaterial;
+
+            // Eteğin kendi dokusu: harita dokusunun kenar pikselini germek uzun çizgiler yapıyordu. Bunun yerine
+            // orman ve açıklık yamalarından oluşan, aynalanarak yinelenen küçük bir doku kullanılır.
+            const int ts = 256;
+            Color32[] pix = new Color32[ts * ts];
+            Color forest = new Color(0.15f, 0.29f, 0.13f), meadow = new Color(0.44f, 0.51f, 0.23f), dry = new Color(0.63f, 0.59f, 0.33f);
+            for (int y = 0; y < ts; y++)
+                for (int x = 0; x < ts; x++)
+                {
+                    float fx = x / (float)ts, fy = y / (float)ts;
+                    float a = Mathf.PerlinNoise(fx * 5f + 3.1f, fy * 5f + 8.7f) + 0.4f * Mathf.PerlinNoise(fx * 17f + 1f, fy * 17f + 2f);
+                    float b = Mathf.PerlinNoise(fx * 9f + 41f, fy * 9f + 13f);
+                    Color c = Color.Lerp(forest, meadow, Step(0.62f, 0.78f, a));
+                    c = Color.Lerp(c, dry, 0.7f * Step(0.60f, 0.72f, b) * Step(0.62f, 0.78f, a));
+                    c *= 0.88f + 0.24f * Mathf.PerlinNoise(fx * 40f, fy * 40f);
+                    c.a = 1f;
+                    pix[y * ts + x] = c;
+                }
+            Texture2D tex = new Texture2D(ts, ts, TextureFormat.RGBA32, true);
+            tex.name = "SkirtColour";
+            tex.wrapMode = TextureWrapMode.Mirror;
+            tex.anisoLevel = 8;
+            tex.SetPixels32(pix);
+            tex.Apply(true);
+            Material mat = new Material(terrain.GetComponent<MeshRenderer>().sharedMaterial);
+            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
+            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+            mr.sharedMaterial = mat;
         }
 
         static void BuildTerrain()
