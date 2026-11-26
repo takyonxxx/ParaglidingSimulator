@@ -116,6 +116,27 @@ namespace ParaglidingSim
         public float ReserveOpen { get; private set; }
         /// <summary>Son iniş yedekle mi yapıldı.</summary>
         public bool LandedUnderReserve { get; private set; }
+        float _curlL, _curlR;       // yere değen kanat ucunun kıvrılma oranı
+
+        /// <summary>
+        /// Pilotun kapladığı alanın altındaki en yüksek yer. Yamaçta pilotun önü / arkası / yanı merkezden
+        /// daha yüksek bir zemine denk gelir (harness ileri doğru uzanır); iniş yüksekliği bu alanın en
+        /// yüksek noktasına göre alınır ki gövdenin hiçbir yeri yamacın içine girmesin.
+        /// </summary>
+        float FootprintGround(Vector3 pos)
+        {
+            Vector3 f = transform.forward; f.y = 0f;
+            f = f.sqrMagnitude > 1e-4f ? f.normalized : Vector3.forward;
+            Vector3 r = new Vector3(f.z, 0f, -f.x);
+            float g = SimEnvironment.SurfaceHeight(pos.x, pos.z);
+            for (int i = 0; i < 8; i++)
+            {
+                float a = i * Mathf.PI / 4f;
+                Vector3 q = pos + f * (1.7f * Mathf.Cos(a)) + r * (0.9f * Mathf.Sin(a));
+                g = Mathf.Max(g, SimEnvironment.SurfaceHeight(q.x, q.z));
+            }
+            return g;
+        }
         float _reserveSink, _reserveTurn, _mainKilled, _killSide;
         Vector2 _swing, _swingV;
         Vector3 _resWind;
@@ -178,6 +199,8 @@ namespace ParaglidingSim
             {
                 _man.manualCollapseLeft = 0f;
                 _man.manualCollapseRight = 0f;
+                _man.groundCurlLeft = 0f;
+                _man.groundCurlRight = 0f;
             }
         }
 
@@ -282,7 +305,7 @@ namespace ParaglidingSim
             float vertical = _reserveSink - airVertical;
             pos.y -= vertical * dt;
 
-            float ground = SimEnvironment.Height(pos.x, pos.z) + GroundContactM;
+            float ground = FootprintGround(pos) + GroundContactM;
             Turbulence = air.turbulence;
             AirLiftMs = air.lift;
             WindKmhHere = air.wind.magnitude * 3.6f;
@@ -482,7 +505,7 @@ namespace ParaglidingSim
 
         public float HeightAboveGround
         {
-            get { return transform.position.y - SimEnvironment.Height(transform.position.x, transform.position.z); }
+            get { return transform.position.y - SimEnvironment.SurfaceHeight(transform.position.x, transform.position.z); }
         }
 
         public void Toggle()
@@ -497,7 +520,7 @@ namespace ParaglidingSim
             if (Landed || HeightAboveGround < GroundContactM + 1f)
             {
                 Vector3 p = transform.position;
-                p.y = SimEnvironment.Height(p.x, p.z) + SimEnvironment.StartHeightAboveGround;
+                p.y = SimEnvironment.SurfaceHeight(p.x, p.z) + SimEnvironment.StartHeightAboveGround;
                 transform.position = p;
             }
             Landed = false;
@@ -542,6 +565,8 @@ namespace ParaglidingSim
                 _man.manualPitch = 0f;
                 _man.manualCollapseLeft = 0f;
                 _man.manualCollapseRight = 0f;
+                _man.groundCurlLeft = 0f;
+                _man.groundCurlRight = 0f;
             }
         }
 
@@ -832,26 +857,27 @@ namespace ParaglidingSim
             if (air.thermalIndex >= 0 && air.thermal > 0.6f && air.thermalIndex < AirModel.Thermals.Count)
                 LastThermal = AirModel.Thermals[air.thermalIndex];
 
-            // Türbülansta kapanma. Hava sertliği %50'nin üstündeyse türbülanslı yerlerde (termik kenarı,
-            // lee) kapanma kaçınılmazdır: sertlik arttıkça eşik düşer ve risk hızlanır. Eller yukarıda ve
-            // hızlandırıcıda risk yüksektir; hafif frenle (aktif pilotaj) kanat basınçlı kalır, risk düşer.
-            float harsh = Mathf.Clamp01((AirModel.Intensity - 0.5f) * 2f);
-            float collapseThr = Mathf.Lerp(0.45f, 0.18f, harsh);
-            if (_man != null && harsh > 0.001f && _man.Current == ManeuverKind.None && !_stalled && !_spinning
+            // Türbülansta kapanma: hava sertliği zorluk ayarıdır. %50'de (dahil) başlar: seyrek, küçük uç
+            // kapanmaları. Sürgü yükseldikçe eşik düşer (daha hafif türbülans da kapatır), kapanmalar
+            // sıklaşır, büyür (%100'de açıklığın dörtte üçüne kadar) ve önden kapanma payı artar.
+            // Eller yukarıda ve hızlandırıcıda risk yüksektir; hafif frenle (aktif pilotaj) kanat basınçlı
+            // kalır ve risk düşer, ama zorluk arttıkça bu koruma da zayıflar.
+            float harsh = AirModel.Difficulty;
+            float collapseThr = Mathf.Lerp(0.42f, 0.16f, harsh);
+            if (_man != null && AirModel.CollapsesOn && _man.Current == ManeuverKind.None && !_stalled && !_spinning
                 && air.turbulence > collapseThr)
             {
-                float guard = both > 0.12f && both < 0.5f ? 0.3f : 1f;
-                _collapseRisk += (air.turbulence - collapseThr) * (0.6f + 1.6f * harsh) * guard * (1f + 1.5f * bar) * dt;
+                float guard = both > 0.12f && both < 0.5f ? Mathf.Lerp(0.30f, 0.55f, harsh) : 1f;
+                _collapseRisk += (air.turbulence - collapseThr) * (0.5f + 1.9f * harsh) * guard * (1f + 1.5f * bar) * dt;
                 if (_collapseRisk > _collapseAt)
                 {
                     _collapseRisk = 0f;
                     _collapseAt = Random.Range(0.6f, 1.5f);
-                    float big = 0.15f * harsh;
-                    if (Random.value < 0.78f)
+                    if (Random.value > Mathf.Lerp(0.18f, 0.36f, harsh))
                         _man.TriggerAt(Random.value < 0.5f ? ManeuverKind.AsymmetricLeft : ManeuverKind.AsymmetricRight,
-                            Random.Range(0.2f, 0.42f) + big);
+                            Random.Range(0.18f, 0.34f) + 0.42f * harsh);
                     else
-                        _man.TriggerAt(ManeuverKind.Frontal, Random.Range(0.3f, 0.5f) + big);
+                        _man.TriggerAt(ManeuverKind.Frontal, Random.Range(0.25f, 0.45f) + 0.45f * harsh);
                     maneuver = true;
                 }
             }
@@ -862,6 +888,7 @@ namespace ParaglidingSim
             {
                 _man.manualStall = Mathf.Max(_stall * Mathf.Lerp(1f, 0.50f, _backfly), 0.55f * _spin, 0.20f * SpinWarning);
                 // Kapanmanın şiddeti dinamik basınçla (hızın karesi) artar: hızlandırıcıda kapanma serttir.
+                _man.difficulty = AirModel.Difficulty;
                 _man.energy = Mathf.Clamp(Mathf.Pow(_speed / (vTrim * load), 2f) * (1f + 0.35f * bar), 0.7f, 1.9f);
                 _man.manualPitch = maneuver ? 0f : 0.95f * resp * Mathf.Atan2(_accel, 9.81f) * Mathf.Rad2Deg
                                               // Stol: akım koptuğu an kanat frenlenir, pilot ataletle öne savrulur
@@ -944,12 +971,19 @@ namespace ParaglidingSim
             Vector3 pos = transform.position + fwd * (_speed * dt) + air.wind * dt;
             pos.y -= (sink - airLift) * dt;
 
-            float ground = SimEnvironment.Height(pos.x, pos.z) + GroundContactM;
-            if (pos.y <= ground)
+            // İniş pilotun yere değmesidir, kanadın değil. Yatık dönüşte pilot karabinaların altında değil
+            // yanında asılıdır: gövdenin en alt noktası yatışa göre hesaplanır ve o noktanın altındaki
+            // araziyle karşılaştırılır. Kanat ucu daha önce yere değerse iniş sayılmaz, uç kıvrılır.
+            float ground = FootprintGround(pos) + GroundContactM;
+            Vector3 body = pos + transform.rotation * new Vector3(0f, -GroundContactM, 0f);
+            float bodyLow = body.y - 0.35f * Mathf.Abs(Mathf.Sin(bankRad));     // gövde yarıçapı
+            if (bodyLow <= SimEnvironment.SurfaceHeight(body.x, body.z) || pos.y <= ground)
             {
                 pos.y = ground;
                 transform.position = pos;
                 Landed = true;
+                _curlL = 0f; _curlR = 0f;
+                if (_man != null) { _man.groundCurlLeft = 0f; _man.groundCurlRight = 0f; }
                 LandingSinkMs = Mathf.Max(0f, sink - airLift + (_man != null ? _man.SinkRate : 0f));
                 // Sert inişte toz kalkar; yumuşak inişte neredeyse hiç.
                 if (LandingSinkMs > 1.5f)
@@ -965,6 +999,40 @@ namespace ParaglidingSim
                 return;
             }
             transform.position = pos;
+
+            // Kanat ucu yere değerse: kumaş yerin altına giremez, değen bölüm içeri doğru kıvrılıp söner.
+            // Yere sürten uç kanadı o yana çeker (sapma), yatışın artmasını durdurur ve hızı keser.
+            {
+                float etaL = 2f, etaR = 2f;
+                Enzo3Geometry geo = _wing.Geometry;
+                if (geo != null && geo.ribs != null && !_wing.mainReleased
+                    && pos.y - SimEnvironment.SurfaceHeight(pos.x, pos.z) < 30f)
+                {
+                    int half = geo.ribs.Length / 2;
+                    Transform wt = _wing.transform;
+                    for (int i = 0; i < geo.ribs.Length; i += 2)
+                    {
+                        RibFrame r = geo.ribs[i];
+                        Vector3 wp = wt.TransformPoint(r.Point(r.uB, r.vB));
+                        if (wp.y > SimEnvironment.SurfaceHeight(wp.x, wp.z) + 0.12f) continue;
+                        if (i < half) etaL = Mathf.Min(etaL, r.eta); else etaR = Mathf.Min(etaR, r.eta);
+                    }
+                }
+                // Yerin altında kalan en içteki kaburgaya kadar kıvrılır; yerden kalkınca yavaşça dolar.
+                float wantL = etaL <= 1f ? Mathf.Max(_curlL, 0.5f * (1f - etaL) + 0.05f) : 0f;
+                float wantR = etaR <= 1f ? Mathf.Max(_curlR, 0.5f * (1f - etaR) + 0.05f) : 0f;
+                _curlL = Mathf.MoveTowards(_curlL, Mathf.Min(wantL, 0.6f), (wantL > _curlL ? 3.5f : 0.5f) * dt);
+                _curlR = Mathf.MoveTowards(_curlR, Mathf.Min(wantR, 0.6f), (wantR > _curlR ? 3.5f : 0.5f) * dt);
+                if (_man != null) { _man.groundCurlLeft = _curlL; _man.groundCurlRight = _curlR; }
+                float drag = (etaR <= 1f ? _curlR : 0f) - (etaL <= 1f ? _curlL : 0f);   // + = sağ uç yerde
+                if (drag != 0f)
+                {
+                    _yawKick = Mathf.Clamp(_yawKick + 160f * drag * dt, -60f, 60f);
+                    if (_bankV * drag > 0f) _bankV *= Mathf.Exp(-6f * dt);
+                    _bankV -= 45f * drag * dt;
+                    _speed = Mathf.Max(_speed - 9f * Mathf.Abs(drag) * dt, 3f);
+                }
+            }
 
             // Yakalanmayan öne atılma: kanat pilotun çok önüne geçerse hücum kenarı kapanır.
             // Stol çıkışından sonraki atılma en serttir: yakalanmazsa kanat pilotun önüne ve altına dalar,

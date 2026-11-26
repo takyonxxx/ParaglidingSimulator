@@ -323,7 +323,7 @@ namespace ParaglidingSim
                 run && gs < 12f ? warn : new Color(0.35f, 0.85f, 1f));
             // Düşüş aşağı yönde pozitiftir; tırmanırken "+" ile gösterilir.
             HudCell(box, 2, cell, sink < -0.05f ? L.T("TIRMANMA") : L.T("DÜŞÜŞ"),
-                run ? (sink < -0.05f ? "+" : "") + Mathf.Abs(sink).ToString("F1") : "–", "m/s",
+                run ? (sink < -0.05f ? "+" : sink > 0.05f ? "-" : "") + Mathf.Abs(sink).ToString("F1") : "–", "m/s",
                 sink > 5f ? warn : sink < -0.05f ? new Color(0.55f, 1f, 0.60f) : Color.white);
             HudCell(box, 3, cell, L.T("SÜZÜLÜŞ (YER)"), run && _sim.GlideRatio > 0.05f ? _sim.GlideRatio.ToString("F1") : "–", "", Color.white);
             float agl = _sim.HeightAboveGround;
@@ -577,10 +577,12 @@ namespace ParaglidingSim
         {
             GUILayout.BeginVertical(_box, GUILayout.Width(PanelWidth));
 
+            // Başlık satırı: ad, dil, yardım, gizle, çıkış. Dil düğmesi geçilecek dili gösterir.
             GUILayout.BeginHorizontal();
             GUILayout.Label(Enzo3Data.ModelName, _title);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(L.T("Yardım"), GUILayout.Width(50f))) showHelp = !showHelp;
+            if (GUILayout.Button(L.English ? "TR" : "EN", GUILayout.Width(30f))) L.English = !L.English;
+            if (GUILayout.Button("?", GUILayout.Width(22f))) showHelp = !showHelp;
             if (GUILayout.Button(L.T("Gizle"), GUILayout.Width(42f))) showPanel = false;
             Color quitBg = GUI.backgroundColor;
             GUI.backgroundColor = new Color(1f, 0.55f, 0.50f);
@@ -588,56 +590,49 @@ namespace ParaglidingSim
             GUI.backgroundColor = quitBg;
             GUILayout.EndHorizontal();
 
-            // ---- Dil ----
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(L.T("Dil"), _text, GUILayout.Width(70f));
-            if (GUILayout.Toggle(!L.English, "Türkçe", GUI.skin.button) && L.English) L.English = false;
-            if (GUILayout.Toggle(L.English, "English", GUI.skin.button) && !L.English) L.English = true;
-            GUILayout.EndHorizontal();
-
-            // ---- Simülatör ----
+            // ---- Simülatör ---- (uçuş değerleri ve iniş sonucu alttaki göstergededir; burada yinelenmez)
             if (_sim != null)
             {
                 Color oldBg = GUI.backgroundColor;
                 GUI.backgroundColor = _sim.running ? new Color(1f, 0.45f, 0.35f) : new Color(0.45f, 1f, 0.55f);
-                if (GUILayout.Button(_sim.running ? L.T("Simülatörü durdur") : L.T("Simülatörü başlat"), GUILayout.Height(30f)))
+                if (GUILayout.Button(_sim.running ? L.T("Simülatörü durdur") : L.T("Simülatörü başlat"), GUILayout.Height(28f)))
                     _sim.Toggle();
                 GUI.backgroundColor = oldBg;
-                // Uçuş değerleri (hız, düşüş, süzülüş, yükseklik) ekranın altındaki göstergededir.
-                string simText = _sim.running
-                    ? L.T("Uçuşta. Değerler ekranın altındaki göstergede.")
-                    : _sim.Landed ? (_sim.LandingSinkMs > 5f ? L.T("ÇOK SERT İNİŞ") : _sim.LandingSinkMs > 2.2f ? L.T("Sert iniş") : L.T("Yumuşak iniş"))
-                        + L.T(" (düşüş ") + _sim.LandingSinkMs.ToString("F1") + L.T(" m/s, hız ") + _sim.LandingSpeedKmh.ToString("F0")
-                        + L.T(" km/h). Başlatınca ") + SimEnvironment.StartHeightAboveGround.ToString("F0") + L.T(" m yükseklikten devam eder.")
-                    : L.T("Durdu.");
-                GUILayout.Label(simText, _small);
-                // Başlangıç yüksekliği: sürgü karesel, alçak değerlerde ince ayar verir. Değişince kanat oraya konur.
+                // Başlangıç yüksekliği: sürgü karesel; değişince kanat oraya konur. "Dön" aynı yüksekliğe geri koyar.
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(L.T("Yükseklik"), _text, GUILayout.Width(70f));
                 float hMin = SimEnvironment.MinStartHeight, hMax = SimEnvironment.MaxStartHeight;
                 float hT = Mathf.Sqrt(Mathf.Clamp01((SimEnvironment.StartHeightAboveGround - hMin) / (hMax - hMin)));
                 float hNew = GUILayout.HorizontalSlider(hT, 0f, 1f, GUILayout.Height(18f));
-                GUILayout.Label(SimEnvironment.StartHeightAboveGround.ToString("F0") + " m", _text, GUILayout.Width(56f));
+                GUILayout.Label(SimEnvironment.StartHeightAboveGround.ToString("F0") + " m", _text, GUILayout.Width(50f));
+                bool back = GUILayout.Button(L.T("Dön"), GUILayout.Width(38f));
                 GUILayout.EndHorizontal();
                 if (Mathf.Abs(hNew - hT) > 0.0005f)
                 {
                     float h = hMin + (hMax - hMin) * hNew * hNew;
                     h = Mathf.Round(h / 10f) * 10f;
                     SimEnvironment.StartHeightAboveGround = Mathf.Clamp(h, hMin, hMax);
+                    back = true;
+                }
+                if (back)
+                {
                     if (_man != null) _man.ResetHeight();
                     _sim.RepackReserve();
                 }
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(L.T("Hassasiyet"), _text, GUILayout.Width(70f));
                 _sim.response = GUILayout.HorizontalSlider(_sim.response, 0.4f, 1.6f, GUILayout.Height(18f));
-                GUILayout.Label("%" + (_sim.response * 100f).ToString("F0"), _text, GUILayout.Width(56f));
+                GUILayout.Label("%" + (_sim.response * 100f).ToString("F0"), _text, GUILayout.Width(50f));
                 GUILayout.EndHorizontal();
-                GUILayout.Label(_sim.GamepadPresent ? L.T("Gamepad bağlı") : L.T("Gamepad yok: ekrandaki sanal çubuklar ve klavye etkin"), _small);
+                if (!_sim.GamepadPresent)
+                    GUILayout.Label(L.T("Gamepad yok: ekrandaki sanal çubuklar ve klavye etkin"), _small);
             }
 
             // ---- Hava ----
-            GUILayout.Label(L.T("Hava"), _head);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(L.T("Hava"), _head, GUILayout.Width(60f));
             AirModel.ShowThermals = GUILayout.Toggle(AirModel.ShowThermals, L.T(" Termikleri göster (kırmızı)"));
+            GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal();
             GUILayout.Label(L.T("Termik/türb."), _text, GUILayout.Width(86f));
             AirModel.Intensity = Mathf.Round(GUILayout.HorizontalSlider(AirModel.Intensity, 0f, 1f, GUILayout.Height(18f)) * 20f) / 20f;
@@ -658,17 +653,20 @@ namespace ParaglidingSim
             AirModel.Gustiness = Mathf.Round(GUILayout.HorizontalSlider(AirModel.Gustiness, 0f, 1f, GUILayout.Height(18f)) * 20f) / 20f;
             GUILayout.Label("%" + (AirModel.Gustiness * 100f).ToString("F0"), _text, GUILayout.Width(52f));
             GUILayout.EndHorizontal();
-            GUILayout.Label(AirModel.Intensity > 0.5f
-                ? L.T("Sert hava: termik kenarında ve lee tarafta kapanma olur.")
-                : AirModel.Intensity < 0.05f ? L.T("Sakin hava: termik zayıf, türbülans yok.")
-                : L.T("Normal gün: kapanma yok."), AirModel.Intensity > 0.5f ? _warn : _small);
+            // Yalnızca uyarı gerektiğinde yazı çıkar.
+            // Sürgü aynı zamanda zorluktur: %50'den itibaren kapanma olur, yükseldikçe büyür ve açmak güçleşir.
+            if (AirModel.Intensity > 0.9f)
+                GUILayout.Label(L.T("Aşırı sert: büyük kapanmalar, kendiliğinden açılmaz."), _warn);
+            else if (AirModel.Intensity > 0.7f)
+                GUILayout.Label(L.T("Çok sert: sık ve büyük kapanmalar, açmak için derin pompa gerekir."), _warn);
+            else if (AirModel.CollapsesOn)
+                GUILayout.Label(L.T("Sert: türbülansta kapanma olur, çoğu kendiliğinden açılır."), _warn);
 
             // ---- Kontroller ----
             // Gamepad bağlıyken frenler ve hızlandırıcı gamepad'dedir; bu bölüm gösterilmez.
             // Gamepad yokken uçuşta frenler sanal çubuklarla / klavyeyle verilir; sürgüler yalnızca dururken görünür.
             if (_sim == null || !_sim.GamepadPresent)
             {
-                GUILayout.Label(L.T("Kontroller"), _head);
                 bool onB = _wing.speedBar > 0.02f;
                 if (_sim == null || !_sim.running)
                 {
@@ -676,9 +674,6 @@ namespace ParaglidingSim
                     _wing.rightBrake = SliderRow(onB ? L.T("Sağ B kolon") : L.T("Sağ fren"), _wing.rightBrake);
                 }
                 _wing.speedBar = SliderRow(L.T("Hızlandırıcı"), _wing.speedBar);
-                GUILayout.Label(_sim != null && _sim.running
-                    ? L.T("Frenler: ekrandaki çubuklar ya da klavye (F1: yardım)")
-                    : onB ? L.T("Eller B tutamağında + ağırlık kaydırma") : L.T("Eller frenlerde + ağırlık kaydırma"), _small);
             }
 
             WingPhysicalProperties p = _wing.Properties;
@@ -687,16 +682,19 @@ namespace ParaglidingSim
             _wing.flightWeightKg = Mathf.Round(GUILayout.HorizontalSlider(_wing.flightWeightKg, 70f, 140f, GUILayout.Height(18f)));
             GUILayout.Label(_wing.flightWeightKg.ToString("F0") + L.T(" kg"), _text, GUILayout.Width(52f));
             GUILayout.EndHorizontal();
-            GUILayout.Label(p.sizeName + L.T(" beden: ") + p.minFlightWeightKg.ToString("F0") + " - " + p.maxFlightWeightKg.ToString("F0")
-                            + L.T(" kg   (üst limit ") + p.maxFlightWeightKg.ToString("F0") + L.T(" kg)"), p.withinWeightRange ? _small : _warn);
+            // Beden aralığı yalnızca ağırlık aralığın dışındaysa uyarı olarak gösterilir.
+            if (!p.withinWeightRange)
+                GUILayout.Label(p.sizeName + L.T(" beden: ") + p.minFlightWeightKg.ToString("F0") + " - " + p.maxFlightWeightKg.ToString("F0")
+                                + L.T(" kg"), _warn);
 
             DrawManeuvers();
 
-            GUILayout.Space(8f);
-            if (GUILayout.Button(showProperties ? L.T("Beden, renk ve özellikleri gizle") : L.T("Beden, renk ve özellikleri göster")))
+            GUILayout.Space(6f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(showProperties ? L.T("Özellikleri gizle") : L.T("Beden, renk, özellikler")))
                 showProperties = !showProperties;
-
-            if (GUILayout.Button(L.T("Varsayılanlara dön"))) ResetDefaults();
+            if (GUILayout.Button(L.T("Varsayılan"), GUILayout.Width(84f))) ResetDefaults();
+            GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
             if (Event.current.type == EventType.Repaint) _panelRect = GUILayoutUtility.GetLastRect();
@@ -838,26 +836,26 @@ namespace ParaglidingSim
                 _man = GetComponent<WingManeuvers>();
                 if (_man == null) return;
             }
-            // ---- Hazır hareketler: frenleri sim yönetir ----
             if (_sim != null)
             {
-                // ---- Yedek paraşüt ----
-                GUILayout.Space(6f);
+                // ---- Yedek paraşüt ve ana kanadı bırakma: yan yana ----
+                GUILayout.Space(4f);
                 Color resBg = GUI.backgroundColor;
+                GUILayout.BeginHorizontal();
                 GUI.backgroundColor = _sim.ReserveDeployed ? new Color(0.6f, 0.6f, 0.6f) : new Color(1f, 0.35f, 0.25f);
                 GUI.enabled = _sim.running && !_sim.ReserveDeployed;
-                if (GUILayout.Button(_sim.ReserveDeployed ? L.T("Yedek atıldı") : L.T("YEDEK AT"), GUILayout.Height(28f)))
+                if (GUILayout.Button(_sim.ReserveDeployed ? L.T("Yedek atıldı") : L.T("YEDEK AT"), GUILayout.Height(26f)))
                     _sim.DeployReserve();
-                // Ana kanadı bırak: yalnızca yedek açıldıktan sonra.
+                // Ana kanat yalnızca yedek açıldıktan sonra bırakılabilir (öncesinde düğme pasiftir).
                 GUI.enabled = _sim.running && _sim.ReserveDeployed && _sim.ReserveOpen >= 0.9f && !_sim.MainReleased;
                 GUI.backgroundColor = _sim.MainReleased ? new Color(0.6f, 0.6f, 0.6f) : new Color(1f, 0.62f, 0.25f);
-                if (GUILayout.Button(_sim.MainReleased ? L.T("Ana kanat bırakıldı") : L.T("ANA KANADI AT"), GUILayout.Height(24f)))
+                if (GUILayout.Button(_sim.MainReleased ? L.T("Kanat bırakıldı") : L.T("ANA KANADI AT"), GUILayout.Height(26f)))
                     _sim.ReleaseMain();
+                GUILayout.EndHorizontal();
                 GUI.enabled = true;
                 GUI.backgroundColor = resBg;
-                if (!_sim.ReserveDeployed) GUILayout.Label(L.T("Ana kanat yalnızca yedek açıldıktan sonra bırakılabilir."), _small);
 
-                GUILayout.Space(6f);
+                // ---- Hazır hareketler: frenleri sim yönetir ----
                 GUILayout.Label(L.T("Hazır hareketler (sim yapar)"), _head);
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button(L.T("Wingover"))) _sim.StartAuto(FlightSim.AutoManeuver.Wingover);
@@ -871,45 +869,35 @@ namespace ParaglidingSim
                     if (GUILayout.Button(L.T("İptal"), GUILayout.Width(52f))) _sim.CancelAuto();
                     GUILayout.EndHorizontal();
                 }
-                else
-                    GUILayout.Label(L.T("Simülatör kapalıysa başlatır. Çubuğu çekerseniz kontrol size geçer."), _small);
             }
 
-            GUILayout.Space(6f);
+            // ---- Kapanma / stol: her tür tek satır (düğmeler + seviye sürgüsü) ----
             GUILayout.Label(L.T("Kapanma / stol simülasyonu"), _head);
-            if (_sim != null && _sim.running)
-                GUILayout.Label(L.T("Simülatörde kurtarma sizde: frenlerle düzeltin."), _small);
-            else
+            if (_sim == null || !_sim.running)
                 _man.autoRecovery = GUILayout.Toggle(_man.autoRecovery, L.T(" Pilot kurtarma frenlerini uygulasın"));
 
-            _man.asymmetricLevel = LevelRow(L.T("Asimetrik"), _man.asymmetricLevel, 0.2f, 0.8f);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(L.T("Soldan kapanma"))) _man.Trigger(ManeuverKind.AsymmetricLeft);
-            if (GUILayout.Button(L.T("Sağdan kapanma"))) _man.Trigger(ManeuverKind.AsymmetricRight);
-            GUILayout.EndHorizontal();
-
-            _man.frontalLevel = LevelRow(L.T("Önden"), _man.frontalLevel, 0.2f, 1f);
-            if (GUILayout.Button(L.T("Önden kapanma"))) _man.Trigger(ManeuverKind.Frontal);
-
-            _man.stallLevel = LevelRow(L.T("Stol"), _man.stallLevel, 0.3f, 1f);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button(L.T("Stola gir"))) _man.Trigger(ManeuverKind.FullStall);
-            if (GUILayout.Button(L.T("Düzelt"), GUILayout.Width(70f))) _man.Recover();
+            GUILayout.Label(L.T("Asimetrik"), _text, GUILayout.Width(66f));
+            if (GUILayout.Button(L.T("Sol"), GUILayout.Width(40f))) _man.Trigger(ManeuverKind.AsymmetricLeft);
+            if (GUILayout.Button(L.T("Sağ"), GUILayout.Width(40f))) _man.Trigger(ManeuverKind.AsymmetricRight);
+            _man.asymmetricLevel = GUILayout.HorizontalSlider(_man.asymmetricLevel, 0.2f, 0.8f, GUILayout.Height(18f));
+            GUILayout.Label("%" + (_man.asymmetricLevel * 100f).ToString("F0"), _text, GUILayout.Width(38f));
             GUILayout.EndHorizontal();
 
             GUILayout.BeginHorizontal();
-            string state = _man.Current == ManeuverKind.None ? L.T("normal uçuş")
-                : _man.Current == ManeuverKind.Frontal ? L.T("önden kapanma")
-                : _man.Current == ManeuverKind.FullStall ? L.T("stol")
-                : _man.Current == ManeuverKind.AsymmetricLeft ? L.T("sol asimetrik") : L.T("sağ asimetrik");
-            GUILayout.Label(L.T("Yükseklik ") + _man.HeightAboveGround.ToString("F0") + L.T(" m   düşüş ")
-                            + _man.SinkRate.ToString("F1") + " m/s   " + state, _small);
+            GUILayout.Label(L.T("Önden"), _text, GUILayout.Width(66f));
+            if (GUILayout.Button(L.T("Başlat"), GUILayout.Width(84f))) _man.Trigger(ManeuverKind.Frontal);
+            _man.frontalLevel = GUILayout.HorizontalSlider(_man.frontalLevel, 0.2f, 1f, GUILayout.Height(18f));
+            GUILayout.Label("%" + (_man.frontalLevel * 100f).ToString("F0"), _text, GUILayout.Width(38f));
             GUILayout.EndHorizontal();
-            if (GUILayout.Button(SimEnvironment.StartHeightAboveGround.ToString("F0") + L.T(" m yüksekliğe dön")))
-            {
-                _man.ResetHeight();
-                if (_sim != null) _sim.RepackReserve();
-            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(L.T("Stol"), _text, GUILayout.Width(66f));
+            if (GUILayout.Button(L.T("Gir"), GUILayout.Width(34f))) _man.Trigger(ManeuverKind.FullStall);
+            if (GUILayout.Button(L.T("Düzelt"), GUILayout.Width(46f))) _man.Recover();
+            _man.stallLevel = GUILayout.HorizontalSlider(_man.stallLevel, 0.3f, 1f, GUILayout.Height(18f));
+            GUILayout.Label("%" + (_man.stallLevel * 100f).ToString("F0"), _text, GUILayout.Width(38f));
+            GUILayout.EndHorizontal();
         }
 
         float LevelRow(string label, float value, float min, float max)

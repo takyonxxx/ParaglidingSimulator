@@ -39,6 +39,14 @@ namespace ParaglidingSim
         /// </summary>
         public static float HeightAndGully(float x, float z, out float gully)
         {
+            float h = RawHeightAndGully(x, z, out gully);
+            if (!_lakesReady) PickLakes();
+            return Lakes.Count > 0 ? ApplyLakes(x, z, h) : h;
+        }
+
+        /// <summary>Göl havzaları ve baraj seti işlenmeden önceki ham arazi.</summary>
+        static float RawHeightAndGully(float x, float z, out float gully)
+        {
             float wx = x + 280f * (Mathf.PerlinNoise(x * 0.00045f + 101.3f, z * 0.00045f + 7.9f) - 0.5f);
             float wz = z + 280f * (Mathf.PerlinNoise(x * 0.00045f + 33.1f, z * 0.00045f + 71.7f) - 0.5f);
             float n1 = Mathf.PerlinNoise(wx * 0.00028f + 10.3f, wz * 0.00028f + 20.7f) - 0.5f;
@@ -68,6 +76,382 @@ namespace ParaglidingSim
             return t * t * (3f - 2f * t);
         }
 
+        // ------------------------------------------------------------------ göller ve baraj
+
+        /// <summary>
+        /// Durgun su: doğal göl ya da baraj gölü. Kıyı çizgisi düzgün bir daire değildir (rim açıya göre
+        /// değişir); su, bu sınırın içinde arazinin su seviyesinden alçak kaldığı her yeri doldurur, yani
+        /// kıyı arazinin eş yükselti eğrisini izler (koylar, burunlar, adacıklar kendiliğinden oluşur).
+        /// </summary>
+        public struct Lake
+        {
+            public float x, z, radius, level, band, deepen, seed;
+            public bool dam;
+        }
+
+        public static readonly System.Collections.Generic.List<Lake> Lakes = new System.Collections.Generic.List<Lake>();
+        static bool _lakesReady;
+
+        static float RawHeight(float x, float z)
+        {
+            float g;
+            return RawHeightAndGully(x, z, out g);
+        }
+
+        /// <summary>Gölün (cos, sin) yönündeki sınır yarıçapı.</summary>
+        static float LakeRim(Lake l, float c, float sn)
+        {
+            return l.radius * (0.80f + 0.30f * Mathf.PerlinNoise(c * 1.3f + 10f + l.seed, sn * 1.3f + 10f + 0.7f * l.seed));
+        }
+
+        /// <summary>
+        /// Havzayı araziye işler: su altında kalan zemin biraz derinleşir; sınır boyunca seviyenin altında
+        /// kalan alçak yerler seviyenin biraz üstüne kaldırılır (doğal gölde alçak bir kıyı sırtı, barajda
+        /// vadiyi kapatan set). Yüksek arazi olduğu gibi kalır.
+        /// </summary>
+        static float ApplyLakes(float x, float z, float h)
+        {
+            for (int i = 0; i < Lakes.Count; i++)
+            {
+                Lake l = Lakes[i];
+                float dx = x - l.x, dz = z - l.z;
+                float d2 = dx * dx + dz * dz;
+                float lim = l.radius * 1.12f + l.band;
+                if (d2 > lim * lim) continue;
+                float r = Mathf.Sqrt(d2);
+                float rim = r > 0.01f ? LakeRim(l, dx / r, dz / r) : l.radius;
+                float rw = rim - 0.3f * l.band;
+                if (r < rw && l.deepen > 0f)
+                    h -= l.deepen * Step(l.level + 3f, l.level - 3f, h) * Step(0f, 0.35f, 1f - r / rw);
+                float e = r < rim ? Step(rw, rim, r) : Step(rim + l.band, rim + 0.5f * l.band, r);
+                float top = l.level + 1.8f;
+                if (e > 0f && h < top) h += e * (top - h);
+            }
+            return h;
+        }
+
+        /// <summary>Noktanın yakınındaki göl; rel = merkeze uzaklık / su sınırı (1'den küçük: su alanının içi).</summary>
+        public static bool LakeAt(float x, float z, out Lake lake, out float rel)
+        {
+            if (!_lakesReady) PickLakes();
+            for (int i = 0; i < Lakes.Count; i++)
+            {
+                Lake l = Lakes[i];
+                float dx = x - l.x, dz = z - l.z;
+                float d2 = dx * dx + dz * dz;
+                float lim = l.radius * 1.9f + l.band;
+                if (d2 > lim * lim) continue;
+                float r = Mathf.Sqrt(d2);
+                float rim = r > 0.01f ? LakeRim(l, dx / r, dz / r) : l.radius;
+                lake = l;
+                rel = r / (rim + 0.25f * l.band);
+                return true;
+            }
+            lake = new Lake();
+            rel = 99f;
+            return false;
+        }
+
+        /// <summary>Su derinliği (m); karada 0.</summary>
+        public static float WaterDepth(float x, float z)
+        {
+            Lake l; float rel;
+            if (!LakeAt(x, z, out l, out rel) || rel >= 1f) return 0f;
+            return Mathf.Max(0f, l.level - Height(x, z));
+        }
+
+        // Çizilen arazi ağının köşe yükseklikleri. Ağ 30 m aralıklıdır ve köşeler arası düz üçgenlerdir;
+        // formülle hesaplanan yükseklik (Height) köşeler arasında ağdan birkaç metre sapabilir. Görünen
+        // yüzeyin altına girmemek için iniş ve kamera ağın kendisini kullanır.
+        static float[] _gridH;
+
+        /// <summary>Çizilen arazi ağının (x, z) noktasındaki yüksekliği; ağın dışında formül değeri.</summary>
+        public static float MeshHeight(float x, float z)
+        {
+            if (_gridH == null) return Height(x, z);
+            float step = TerrainSize / Grid;
+            float gx = (x + TerrainSize * 0.5f) / step, gz = (z + TerrainSize * 0.5f) / step;
+            if (gx < 0f || gz < 0f || gx >= Grid || gz >= Grid) return Height(x, z);
+            int ix = (int)gx, iz = (int)gz;
+            float fx = gx - ix, fz = gz - iz;
+            int n = Grid + 1;
+            float ha = _gridH[iz * n + ix], hb = _gridH[iz * n + ix + 1];
+            float hc = _gridH[(iz + 1) * n + ix], hd = _gridH[(iz + 1) * n + ix + 1];
+            // Ağdaki üçgen bölünmesiyle aynı: köşegen b-c.
+            if (fx + fz <= 1f) return ha + fx * (hb - ha) + fz * (hc - ha);
+            return hd + (1f - fx) * (hc - hd) + (1f - fz) * (hb - hd);
+        }
+
+        /// <summary>Üzerine inilebilen yüzey: görünen kara (arazi ağı) ya da su yüzeyi.</summary>
+        public static float SurfaceHeight(float x, float z)
+        {
+            float h = Mathf.Max(Height(x, z), MeshHeight(x, z));
+            Lake l; float rel;
+            if (LakeAt(x, z, out l, out rel) && rel < 1f && h < l.level) return l.level;
+            return h;
+        }
+
+        /// <summary>
+        /// Su yerlerini ham araziden seçer. Baraj: iki yanı yüksek bir vadide, çevresinin küçük bir bölümü
+        /// (vadi çıkışı) su seviyesinin altında kalan yer; set orayı kapatır. Doğal göller: alçak, düz
+        /// tabanlı çukurlar (çevresi neredeyse her yönde su seviyesinden yüksek).
+        /// </summary>
+        static void PickLakes()
+        {
+            _lakesReady = true;
+            Lakes.Clear();
+            System.Random rng = new System.Random(9917);
+            float half = TerrainSize * 0.5f - 900f;
+
+            // ---- Baraj ----
+            Lake bestDam = new Lake(), looseDam = new Lake();
+            float bestScore = -1f, looseScore = -1e9f;
+            for (int tries = 0, found = 0; tries < 6000 && found < 60; tries++)
+            {
+                float x = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                float z = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                float R = Mathf.Lerp(380f, 560f, (float)rng.NextDouble());
+                if (x * x + z * z < (900f + R) * (900f + R)) continue;
+                float hc = RawHeight(x, z);
+                if (hc > 280f) continue;
+                float level = hc + 24f;
+                int low = 0; float ringMax = -1e9f, ringMin = 1e9f;
+                const int ring = 24;
+                for (int k = 0; k < ring; k++)
+                {
+                    float a = 2f * Mathf.PI * k / ring;
+                    float hr = RawHeight(x + Mathf.Cos(a) * R, z + Mathf.Sin(a) * R);
+                    if (hr < level - 3f) low++;
+                    ringMax = Mathf.Max(ringMax, hr);
+                    ringMin = Mathf.Min(ringMin, hr);
+                }
+                if (low >= 1 && low <= 10 && level - ringMin <= 60f)
+                {
+                    float ls = (ringMax - level) - 8f * Mathf.Abs(low - 4) - 0.5f * Mathf.Max(0f, level - ringMin - 40f);
+                    if (ls > looseScore)
+                    {
+                        looseScore = ls;
+                        looseDam = new Lake { x = x, z = z, radius = R, level = level, band = 120f, deepen = 0f,
+                                              seed = (float)rng.NextDouble() * 40f, dam = true };
+                    }
+                }
+                if (low < 2 || low > 7) continue;                    // çevrenin %8-30'u açık: tek bir vadi çıkışı
+                if (level - ringMin > 48f) continue;                 // set çok yüksek olmasın
+                if (ringMax < level + 45f) continue;                 // vadi yamaçları
+                found++;
+                float score = (ringMax - level) - 6f * low;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestDam = new Lake { x = x, z = z, radius = R, level = level, band = 120f, deepen = 0f,
+                                         seed = (float)rng.NextDouble() * 40f, dam = true };
+                }
+            }
+            if (bestScore > -1f) Lakes.Add(bestDam);
+            else if (looseScore > -1e8f) Lakes.Add(looseDam);
+
+            // ---- Doğal göller ----
+            var cand = new System.Collections.Generic.List<Vector4>();      // x, z, R, kıyı açığı
+            for (int tries = 0; tries < 7000; tries++)
+            {
+                float x = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                float z = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                float R = Mathf.Lerp(190f, 480f, (float)rng.NextDouble());
+                if (x * x + z * z < (750f + R) * (750f + R)) continue;
+                float hc = RawHeight(x, z);
+                if (hc > 300f) continue;
+                float level = hc + 4f;
+                float ringMin = 1e9f, sum = 0f;
+                const int ring = 16;
+                for (int k = 0; k < ring; k++)
+                {
+                    float a = 2f * Mathf.PI * k / ring;
+                    float hr = RawHeight(x + Mathf.Cos(a) * R, z + Mathf.Sin(a) * R);
+                    ringMin = Mathf.Min(ringMin, hr);
+                    sum += hr;
+                }
+                float gap = level + 1.8f - ringMin;                  // kıyıda kapatılması gereken en büyük açık
+                if (gap > 14f) continue;
+                if (sum / ring - hc > 70f) continue;                 // dar kanyon değil
+                // Göl tabanı gerçekten düz mü: yarı yarıçapta arazi seviyeyi fazla aşmasın.
+                int wet = 0;
+                for (int k = 0; k < 8; k++)
+                {
+                    float a = 2f * Mathf.PI * k / 8f;
+                    if (RawHeight(x + Mathf.Cos(a) * R * 0.5f, z + Mathf.Sin(a) * R * 0.5f) < level + 1f) wet++;
+                }
+                if (wet < 5) continue;
+                cand.Add(new Vector4(x, z, R, gap - 0.004f * R));    // büyük ve kendiliğinden kapalı olan önce
+            }
+            cand.Sort((a, b) => a.w.CompareTo(b.w));
+            for (int i = 0; i < cand.Count && Lakes.Count < 6; i++)
+            {
+                bool ok = true;
+                for (int j = 0; j < Lakes.Count; j++)
+                {
+                    float dx = Lakes[j].x - cand[i].x, dz = Lakes[j].z - cand[i].y;
+                    float min = 1300f + Lakes[j].radius + cand[i].z;
+                    if (dx * dx + dz * dz < min * min) { ok = false; break; }
+                }
+                if (!ok) continue;
+                float R = cand[i].z;
+                Lakes.Add(new Lake { x = cand[i].x, z = cand[i].y, radius = R, level = RawHeight(cand[i].x, cand[i].y) + 4f,
+                                     band = Mathf.Max(90f, 0.3f * R), deepen = 6f, seed = i * 7.31f + 3f, dam = false });
+            }
+            string report = "Su: " + Lakes.Count + " (aday göl " + cand.Count + ")";
+            for (int i = 0; i < Lakes.Count; i++)
+                report += "\n  " + (Lakes[i].dam ? "baraj" : "göl") + " x=" + Lakes[i].x.ToString("F0") + " z=" + Lakes[i].z.ToString("F0")
+                          + " R=" + Lakes[i].radius.ToString("F0") + " seviye=" + Lakes[i].level.ToString("F0");
+            Debug.Log(report);
+        }
+
+        static Material WaterMaterial()
+        {
+            Shader sh = Resources.Load<Shader>("Paraglider/Water");
+            if (sh == null) sh = Shader.Find("ParaglidingSim/Water");
+            if (sh != null && sh.isSupported) return new Material(sh);
+            return LitMaterial(new Color(0.14f, 0.34f, 0.44f));
+        }
+
+        /// <summary>İki nokta arasındaki doğru (kenar payıyla) bir göle giriyor mu?</summary>
+        static bool CrossesWater(Vector3 a, Vector3 b, float margin)
+        {
+            for (int i = 0; i < Lakes.Count; i++)
+            {
+                Vector2 c = new Vector2(Lakes[i].x, Lakes[i].z), p = new Vector2(a.x, a.z), q = new Vector2(b.x, b.z);
+                Vector2 d = q - p;
+                float t = d.sqrMagnitude > 1f ? Mathf.Clamp01(Vector2.Dot(c - p, d) / d.sqrMagnitude) : 0f;
+                float lim = Lakes[i].radius * 1.12f + Lakes[i].band + margin;
+                if ((p + t * d - c).sqrMagnitude < lim * lim) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Su yüzeyleri ve baraj gövdesi. Su, seviyede duran bir disktir; kıyıyı arazinin kendisi keser.
+        /// Baraj: setin vadiyi kapattığı yay boyunca beton kret (üstünde yol), mansap yüzünde beton kaplama,
+        /// ortada dolusavak ve gölün içinde su alma kulesi.
+        /// </summary>
+        static void BuildWater()
+        {
+            if (!_lakesReady) PickLakes();
+            if (Lakes.Count == 0) return;
+            GameObject root = new GameObject("Water");
+            Material wm = WaterMaterial();
+            var conV = new System.Collections.Generic.List<Vector3>(); var conT = new System.Collections.Generic.List<int>();
+            var topV = new System.Collections.Generic.List<Vector3>(); var topT = new System.Collections.Generic.List<int>();
+            var foamV = new System.Collections.Generic.List<Vector3>(); var foamT = new System.Collections.Generic.List<int>();
+            for (int li = 0; li < Lakes.Count; li++)
+            {
+                Lake l = Lakes[li];
+                const int segs = 96, rings = 12;
+                Vector3[] v = new Vector3[1 + segs * rings];
+                Color[] col = new Color[v.Length];
+                int[] tr = new int[segs * 3 + segs * (rings - 1) * 6];
+                v[0] = new Vector3(l.x, l.level, l.z);
+                col[0] = new Color(Mathf.Clamp01((l.level - Height(l.x, l.z)) / 7f), 0f, 0f, 1f);
+                for (int sg = 0; sg < segs; sg++)
+                {
+                    float a = 2f * Mathf.PI * sg / segs;
+                    float c = Mathf.Cos(a), sn = Mathf.Sin(a);
+                    float edge = LakeRim(l, c, sn) + 0.25f * l.band;
+                    for (int rg = 0; rg < rings; rg++)
+                    {
+                        float rr = edge * (rg + 1) / rings;
+                        float px = l.x + c * rr, pz = l.z + sn * rr;
+                        int idx = 1 + sg * rings + rg;
+                        v[idx] = new Vector3(px, l.level, pz);
+                        col[idx] = new Color(Mathf.Clamp01((l.level - Height(px, pz)) / 7f), 0f, 0f, 1f);
+                    }
+                }
+                int k = 0;
+                for (int sg = 0; sg < segs; sg++)
+                {
+                    int s0 = 1 + sg * rings, s1 = 1 + ((sg + 1) % segs) * rings;
+                    tr[k++] = 0; tr[k++] = s1; tr[k++] = s0;
+                    for (int rg = 0; rg < rings - 1; rg++)
+                    {
+                        tr[k++] = s0 + rg; tr[k++] = s1 + rg; tr[k++] = s1 + rg + 1;
+                        tr[k++] = s0 + rg; tr[k++] = s1 + rg + 1; tr[k++] = s0 + rg + 1;
+                    }
+                }
+                Mesh m = new Mesh();
+                m.name = l.dam ? "Reservoir" : "Lake";
+                m.vertices = v;
+                m.colors = col;
+                m.triangles = tr;
+                m.RecalculateNormals();
+                m.RecalculateBounds();
+                GameObject go = new GameObject(m.name);
+                go.transform.SetParent(root.transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = wm;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+                if (!l.dam) continue;
+                // ---- Baraj gövdesi ----
+                const int N = 240, prof = 11;
+                Vector3[] prev = new Vector3[prof], cur = new Vector3[prof];
+                bool prevOk = false;
+                float crestY = l.level + 3.2f;
+                float worst = 0f, worstA = 0f;
+                for (int q = 0; q <= N; q++)
+                {
+                    float a = 2f * Mathf.PI * q / N;
+                    float c = Mathf.Cos(a), sn = Mathf.Sin(a);
+                    float rim = LakeRim(l, c, sn);
+                    float rc = rim + 0.25f * l.band;
+                    float raw = RawHeight(l.x + c * rc, l.z + sn * rc);
+                    bool ok = raw < l.level - 2f;
+                    if (l.level - raw > worst) { worst = l.level - raw; worstA = a; }
+                    cur[0] = new Vector3(l.x + c * (rc - 5f), l.level - 2f, l.z + sn * (rc - 5f));
+                    cur[1] = new Vector3(cur[0].x, crestY, cur[0].z);
+                    cur[2] = new Vector3(l.x + c * (rc + 5f), crestY, l.z + sn * (rc + 5f));
+                    float rEnd = rim + l.band + 8f;
+                    for (int j = 3; j < prof; j++)
+                    {
+                        float rr = Mathf.Lerp(rc + 5f, rEnd, (j - 2) / (float)(prof - 3));
+                        float px = l.x + c * rr, pz = l.z + sn * rr;
+                        cur[j] = new Vector3(px, Mathf.Min(crestY, Height(px, pz) + 2.4f), pz);
+                    }
+                    if (ok && prevOk)
+                        for (int j = 0; j < prof - 1; j++)
+                        {
+                            if (j == 1) Quad(topV, topT, prev[j], prev[j + 1], cur[j + 1], cur[j]);
+                            else Quad(conV, conT, prev[j], prev[j + 1], cur[j + 1], cur[j]);
+                        }
+                    prevOk = ok;
+                    Vector3[] tmp = prev; prev = cur; cur = tmp;
+                }
+                if (worst > 2f)
+                {
+                    // Dolusavak: setin en yüksek yerinde mansap yüzünden aşağı inen beyaz su şeridi.
+                    float c = Mathf.Cos(worstA), sn = Mathf.Sin(worstA);
+                    Vector3 tan = new Vector3(-sn, 0f, c) * 9f;
+                    float rim = LakeRim(l, c, sn);
+                    float r0 = rim + 0.25f * l.band + 5.2f, r1 = rim + l.band + 30f;
+                    Vector3 last = Vector3.zero;
+                    for (int j = 0; j <= 12; j++)
+                    {
+                        float rr = Mathf.Lerp(r0, r1, j / 12f);
+                        float px = l.x + c * rr, pz = l.z + sn * rr;
+                        Vector3 pt = new Vector3(px, Mathf.Min(crestY + 0.3f, Height(px, pz) + 2.9f), pz);
+                        if (j > 0) Quad(foamV, foamT, last - tan, last + tan, pt + tan, pt - tan);
+                        last = pt;
+                    }
+                    // Su alma kulesi: gölün içinde, sete yakın.
+                    Vector3 tower = new Vector3(l.x + c * (rim - 0.3f * l.band - 26f), l.level - 3f, l.z + sn * (rim - 0.3f * l.band - 26f));
+                    float yaw = Mathf.Atan2(c, sn) * Mathf.Rad2Deg;
+                    Box(conV, conT, tower, 4.5f, 14f, 4.5f, yaw);
+                    Box(topV, topT, tower + Vector3.up * 14f, 5.4f, 0.8f, 5.4f, yaw);
+                }
+            }
+            Emit("DamConcrete", conV, conT, new Color(0.76f, 0.75f, 0.71f), root.transform);
+            Emit("DamCrest", topV, topT, new Color(0.33f, 0.33f, 0.35f), root.transform);
+            Emit("Spillway", foamV, foamT, new Color(0.94f, 0.96f, 0.97f), root.transform);
+        }
+
         /// <summary>
         /// Yüzeyin kuruluğu 0..1: 1 = kuru bozkır / çıplak toprak (kahverengi), 0 = nemli yeşil.
         /// Belirgin sınırlı büyük yamalar halindedir; güneye bakan yamaçlar daha kurudur.
@@ -89,7 +473,9 @@ namespace ParaglidingSim
             Shader.SetGlobalColor("_PgHaze", HazeColor);
             Shader.SetGlobalFloat("_PgSunLight", 1f);
             Shader.SetGlobalVector("_PgSunDir", new Vector4(0.2f, 0.9f, -0.3f, 0f));
+            PickVillages();
             BuildTerrain();
+            BuildWater();
             BuildSettlements();
             if (Atmosphere.Instance == null) new GameObject("Atmosphere").AddComponent<Atmosphere>();
 
@@ -363,6 +749,37 @@ namespace ParaglidingSim
         ///  - Kayalar: kayalık bölgelerde ve dik yamaçlarda irili ufaklı (1-14 m) düzensiz bloklar.
         ///  - Antenler: en yüksek tepelerde kırmızı-beyaz verici direkleri.
         /// </summary>
+        /// <summary>
+        /// Köy yerlerini seçer: alçak ve düz, birbirinden en az 1 km uzak noktalar. Arazi dokusundan önce
+        /// çalışır; doku köylerin çevresine tarlaları ve köy içine toprak zemini buna göre çizer.
+        /// </summary>
+        static void PickVillages()
+        {
+            VillageCentres.Clear();
+            System.Random rng = new System.Random(5501);
+            float half = TerrainSize * 0.5f - 400f;
+            for (int tries = 0; tries < 6000 && VillageCentres.Count < 18; tries++)
+            {
+                float x = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                float z = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
+                if (x * x + z * z < 350f * 350f) continue;
+                float h = Height(x, z);
+                if (h > 240f) continue;
+                float sx = (Height(x + 70f, z) - Height(x - 70f, z)) / 140f;
+                float sz = (Height(x, z + 70f) - Height(x, z - 70f)) / 140f;
+                if (sx * sx + sz * sz > 0.075f * 0.075f) continue;
+                bool ok = true;
+                for (int i = 0; i < VillageCentres.Count; i++)
+                    if ((VillageCentres[i].x - x) * (VillageCentres[i].x - x) + (VillageCentres[i].z - z) * (VillageCentres[i].z - z) < 1000f * 1000f) { ok = false; break; }
+                for (int i = 0; ok && i < Lakes.Count; i++)
+                {
+                    float lim = Lakes[i].radius * 1.12f + Lakes[i].band + 330f;
+                    if ((Lakes[i].x - x) * (Lakes[i].x - x) + (Lakes[i].z - z) * (Lakes[i].z - z) < lim * lim) ok = false;
+                }
+                if (ok) VillageCentres.Add(new Vector3(x, h, z));
+            }
+        }
+
         static void BuildSettlements()
         {
             System.Random rng = new System.Random(77123);
@@ -390,26 +807,8 @@ namespace ParaglidingSim
             var rock2V = new System.Collections.Generic.List<Vector3>(); var rock2T = new System.Collections.Generic.List<int>();
             float half = TerrainSize * 0.5f - 400f;
 
-            // ---- Köy merkezleri ----
-            var centres = new System.Collections.Generic.List<Vector3>();
-            for (int tries = 0; tries < 6000 && centres.Count < 18; tries++)
-            {
-                float x = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
-                float z = (float)(rng.NextDouble() * 2.0 - 1.0) * half;
-                if (x * x + z * z < 350f * 350f) continue;
-                float h = Height(x, z);
-                if (h > 240f) continue;
-                float sx = (Height(x + 70f, z) - Height(x - 70f, z)) / 140f;
-                float sz = (Height(x, z + 70f) - Height(x, z - 70f)) / 140f;
-                if (sx * sx + sz * sz > 0.075f * 0.075f) continue;
-                bool ok = true;
-                for (int i = 0; i < centres.Count; i++)
-                    if ((centres[i].x - x) * (centres[i].x - x) + (centres[i].z - z) * (centres[i].z - z) < 1000f * 1000f) { ok = false; break; }
-                if (ok) centres.Add(new Vector3(x, h, z));
-            }
-
-            VillageCentres.Clear();
-            VillageCentres.AddRange(centres);
+            // Köy merkezleri arazi dokusundan önce seçilir (PickVillages): doku köy çevresine tarla çizer.
+            var centres = new System.Collections.Generic.List<Vector3>(VillageCentres);
 
             // ---- Köyler: sokaklar ve sokak boyunca evler ----
             for (int c = 0; c < centres.Count; c++)
@@ -582,6 +981,7 @@ namespace ParaglidingSim
                     int j = pass == 0 ? n1 : n2;
                     if (j < 0 || (pass == 1 && d2 > 2800f * 2800f)) continue;
                     if (j < c && pass == 0) continue;
+                    if (CrossesWater(centres[c], centres[j], 340f)) continue;
                     // Önce kıvrımlı, olmazsa daha geniş kıvrımlı güzergâh denenir.
                     if (!RoadStrip(roadV, roadT, centres[c], centres[j], 4.2f, 120f, c * 3.1f + j, 0.20f))
                         RoadStrip(roadV, roadT, centres[c], centres[j], 4.2f, 320f, c * 5.7f + j * 2.3f, 0.26f);
@@ -601,6 +1001,17 @@ namespace ParaglidingSim
                 float forest = ForestAmount(x, z, h, slope, n.z);
                 float crag = Mathf.Max(CragAmount(x, z, slope), Step(0.55f, 0.85f, slope));
                 double roll = rng.NextDouble();
+                // Su: içinde ağaç / kaya olmaz. Kıyının hemen üstünde nemli toprak: söğüt, kavak kuşağı.
+                bool shoreTree = false;
+                {
+                    Lake lk; float rel;
+                    if (LakeAt(x, z, out lk, out rel))
+                    {
+                        float above = h - lk.level;
+                        if (rel < 1.02f && above < 0.6f) continue;
+                        if (rel < 1.25f && above < 7f && slope < 0.35f) { forest = Mathf.Max(forest, 0.55f); shoreTree = true; }
+                    }
+                }
                 if (rockCount < 2600 && roll < 0.55 * crag + 0.004)
                 {
                     // Kaya: düzensiz blok; çoğu küçük, birkaçı çok büyük.
@@ -618,6 +1029,7 @@ namespace ParaglidingSim
                 // Ormanda sık, çayırda tek tük.
                 if (roll > 0.80 * forest + 0.012) continue;
                 bool conifer = h > 300f || n.z > 0.18f ? rng.NextDouble() < 0.8 : rng.NextDouble() < 0.15;
+                if (shoreTree) conifer = false;
                 float th = conifer ? Mathf.Lerp(7f, 24f, (float)rng.NextDouble()) : Mathf.Lerp(4f, 16f, (float)rng.NextDouble());
                 if (rng.NextDouble() < 0.3) th *= 0.55f;                     // genç ağaçlar
                 Vector3 tp = new Vector3(x, h - 0.3f, z);
@@ -713,6 +1125,8 @@ namespace ParaglidingSim
                     uv[iz * n + ix] = new Vector2(ix / (float)Grid, iz / (float)Grid);
                 }
             }
+            _gridH = new float[n * n];
+            for (int i = 0; i < verts.Length; i++) _gridH[i] = verts[i].y;
             int[] tris = new int[Grid * Grid * 6];
             int k = 0;
             for (int iz = 0; iz < Grid; iz++)
@@ -812,6 +1226,17 @@ namespace ParaglidingSim
                     float bare = Mathf.PerlinNoise(x * 0.0065f + 141f, z * 0.0065f + 63f);
                     c = Color.Lerp(c, earth, Step(0.52f, 0.70f, bare) * (0.35f + 0.55f * dry));
 
+                    // En yakın köye uzaklık: köyün çevresi (≈900 m) ekilidir, köyün içi basılmış topraktır.
+                    float villageDist = 1e9f;
+                    for (int vi = 0; vi < VillageCentres.Count; vi++)
+                    {
+                        float vdx = VillageCentres[vi].x - x, vdz = VillageCentres[vi].z - z;
+                        float vd = vdx * vdx + vdz * vdz;
+                        if (vd < villageDist) villageDist = vd;
+                    }
+                    villageDist = Mathf.Sqrt(villageDist);
+                    float nearVillage = Step(950f, 380f, villageDist);
+
                     // Tarla parselleri: düz ve hafif eğimli alçak arazide, keskin sınırlı yamalar. Sürülmüş
                     // koyu kahverengi toprak, açık kahverengi nadas, hasat sonrası sarı anız ve yeşil ekin.
                     if (slope < 0.20f && h < 330f)
@@ -821,7 +1246,7 @@ namespace ParaglidingSim
                         float jz = Mathf.Floor((z - x * 0.22f) / (cell * 0.62f));
                         float r = Mathf.PerlinNoise(jx * 0.731f + 11.1f, jz * 0.547f + 4.2f);
                         float r2 = Mathf.PerlinNoise(jx * 1.931f + 71.3f, jz * 1.377f + 23.9f);
-                        float mask = Mathf.PerlinNoise(x * 0.0009f + 31f, z * 0.0009f + 17f);
+                        float mask = Mathf.PerlinNoise(x * 0.0009f + 31f, z * 0.0009f + 17f) + 0.45f * nearVillage;
                         // Parsel sınırı: hücre kenarına yakın ince koyu çizgi (tarla yolu / sınır).
                         float fx = Mathf.Abs(Mathf.Repeat((x + z * 0.22f) / cell, 1f) - 0.5f);
                         float fz = Mathf.Abs(Mathf.Repeat((z - x * 0.22f) / (cell * 0.62f), 1f) - 0.5f);
@@ -832,6 +1257,12 @@ namespace ParaglidingSim
                         c = Color.Lerp(c, f * border, 0.92f * amount);
                     }
 
+                    // Köy içi: basılmış toprak, avlular; kenara doğru tarlalara karışır.
+                    {
+                        float yard = Step(260f, 90f, villageDist) * (0.55f + 0.3f * Mathf.PerlinNoise(x * 0.02f + 3f, z * 0.02f + 8f));
+                        c = Color.Lerp(c, new Color(0.60f, 0.52f, 0.40f), yard);
+                    }
+
                     // Orman: orta yükseklikte, daha çok gölgeli (kuzeye bakan) yamaçlarda, kümeler halinde.
                     float fo = Mathf.PerlinNoise(x * 0.0022f + 77f, z * 0.0022f + 41f)
                                + 0.35f * Mathf.PerlinNoise(x * 0.011f, z * 0.011f);
@@ -840,6 +1271,28 @@ namespace ParaglidingSim
                                          * Step(0.03f, 0.10f, slope + 0.04f)
                                          * (1f - Step(380f, 560f, h));
                     c = Color.Lerp(c, forest, forestAmount);
+
+                    // Su kıyısı: çevresi nemli ve yeşildir, suyun hemen üstünde açık renkli kum / çakıl şeridi,
+                    // su altında koyu dip. Setin (insan eliyle kaldırılmış zemin) üstü taş dolgudur.
+                    {
+                        Lake lk; float rel;
+                        if (LakeAt(x, z, out lk, out rel))
+                        {
+                            float above = h - lk.level;
+                            float moist = Step(1.55f, 1.0f, rel) * Step(16f, 1.5f, above) * Step(0.45f, 0.25f, slope);
+                            c = Color.Lerp(c, new Color(0.30f, 0.46f, 0.18f), 0.60f * moist * (1f - forestAmount));
+                            if (rel < 1.06f)
+                            {
+                                float sandTone = 0.9f + 0.2f * Mathf.PerlinNoise(x * 0.03f + 4f, z * 0.03f + 2f);
+                                c = Color.Lerp(c, new Color(0.74f, 0.69f, 0.55f) * sandTone, Step(2.8f, 0.4f, above));
+                                c = Color.Lerp(c, new Color(0.20f, 0.26f, 0.22f), Step(0f, -2.5f, above));
+                            }
+                            float raised = h - RawHeight(x, z);
+                            if (raised > 1.2f)
+                                c = Color.Lerp(c, lk.dam ? new Color(0.60f, 0.59f, 0.56f) : new Color(0.50f, 0.46f, 0.34f),
+                                    Step(1.2f, 4f, raised) * (lk.dam ? 0.9f : 0.5f));
+                        }
+                    }
 
                     // Dik yamaçlarda kaya, yüksekte taşlık
                     c = Color.Lerp(c, rock, Step(0.52f, 0.80f, slope));

@@ -97,6 +97,12 @@ namespace ParaglidingSim
         public static float Intensity = 0.5f;
         public static float ThermalGain { get { return 0.4f + 1.2f * Intensity; } }
         public static float TurbulenceGain { get { return 2f * Intensity; } }
+        /// <summary>
+        /// Zorluk 0..1: hava sertliği %50'de 0, %100'de 1. %50 ve üstünde türbülans kapanma yapar; zorluk
+        /// arttıkça kapanmalar sıklaşır, büyür ve kanadı yeniden açmak güçleşir.
+        /// </summary>
+        public static float Difficulty { get { return Mathf.InverseLerp(0.5f, 1f, Intensity); } }
+        public static bool CollapsesOn { get { return Intensity >= 0.495f; } }
         public static bool VarioSound = true;
 
         public static readonly List<Thermal> Thermals = new List<Thermal>();
@@ -304,6 +310,8 @@ namespace ParaglidingSim
         Material _sky;
         Material _cloudMat, _cloudBaseMat, _cloudHaloMat;
         readonly List<Transform> _extraClouds = new List<Transform>();
+        readonly List<Transform> _driftClouds = new List<Transform>();
+        Vector3 _cloudOffset;
         float _lastWindDeg = -999f, _lastWindKmh = -999f, _lastBase = -999f;
         float _giTimer, _rebuildTimer;
         FlightSim _sim;
@@ -468,6 +476,8 @@ namespace ParaglidingSim
                 float shelter = Mathf.Clamp01(0.6f * lee + 0.4f * bowl + 0.7f * clearing);
                 float exposed = Mathf.Clamp01(along * 3.5f) * Mathf.Clamp01(convex);      // rüzgâra açık sırt yüzü
                 float surface = Mathf.Max(0.30f + 0.70f * dry, 0.85f * village) * (1f - 0.65f * forest);
+                // Su güneşte ısınmaz (ısıyı derine taşır, buharlaşır): göl üstünden termik kopmaz.
+                if (SimEnvironment.WaterDepth(x, z) > 0f) surface *= 0.04f;
                 float collector = insolation * surface * (1f + windK * (0.45f * shelter - 0.35f * exposed)) + 0.15f * village;
 
                 // Tetik araması: sıcak hava rüzgârla ve yamaç yukarı sürüklenir; yol üstündeki en belirgin
@@ -789,6 +799,16 @@ namespace ParaglidingSim
                 t.cloud = NewCloud(rng, t.cloudSize, t.cloudHeight);
                 t.cloudAmount = 0.6f;
             }
+            // Arazinin üstüne serpiştirilmiş küçük güzel hava kümülüsleri: termiğe bağlı değildir, rüzgârla
+            // sürüklenir (sönmüş termiklerin kalıntısı gibi). Gökyüzünü boş bırakmaz.
+            float inner = SimEnvironment.TerrainSize * 0.6f;
+            for (int i = 0; i < 22; i++)
+            {
+                float sz = Mathf.Lerp(180f, 420f, (float)rng.NextDouble());
+                Transform c = NewCloud(rng, sz, sz * Mathf.Lerp(0.22f, 0.40f, (float)rng.NextDouble()));
+                c.position = new Vector3((float)(rng.NextDouble() * 2.0 - 1.0) * inner, 0f, (float)(rng.NextDouble() * 2.0 - 1.0) * inner);
+                _driftClouds.Add(c);
+            }
             // Ufka doğru uzak bulutlar (yalnızca görüntü).
             float far = SimEnvironment.TerrainSize * 0.5f;
             for (int i = 0; i < 30; i++)
@@ -886,6 +906,22 @@ namespace ParaglidingSim
                 _lastWindDeg = AirModel.WindFromDeg;
                 _lastWindKmh = AirModel.WindKmh;
                 _lastBase = AirModel.CloudBase;
+            }
+
+            // Bulut gölgeleri rüzgârla kayar; termik gücü arttıkça (bulutlanma) belirginleşir.
+            Vector3 w = AirModel.WindDir * (AirModel.WindKmh / 3.6f * 1.2f + 0.6f);
+            _cloudOffset -= w * Time.deltaTime;
+            Shader.SetGlobalVector("_PgCloudOffset", new Vector4(_cloudOffset.x, 0f, _cloudOffset.z, 0f));
+            Shader.SetGlobalFloat("_PgCloudShadow", Mathf.Clamp01(0.35f + 0.65f * solar));
+            // Serpiştirilmiş küçük bulutlar da rüzgârla sürüklenir; arazinin dışına çıkan karşı kenardan geri gelir.
+            float wrap = SimEnvironment.TerrainSize * 0.62f;
+            for (int i = 0; i < _driftClouds.Count; i++)
+            {
+                Vector3 cpos = _driftClouds[i].position + w * Time.deltaTime;
+                if (cpos.x > wrap) cpos.x -= 2f * wrap; else if (cpos.x < -wrap) cpos.x += 2f * wrap;
+                if (cpos.z > wrap) cpos.z -= 2f * wrap; else if (cpos.z < -wrap) cpos.z += 2f * wrap;
+                cpos.y = cloudBase + 25f * Mathf.Sin(i * 2.3f);
+                _driftClouds[i].position = cpos;
             }
 
             if (_vario != null)

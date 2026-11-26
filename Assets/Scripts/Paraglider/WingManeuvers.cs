@@ -55,13 +55,32 @@ namespace ParaglidingSim
         /// başladığı andaki değer o kapanmanın şiddetini belirler.
         /// </summary>
         [System.NonSerialized] public float energy = 1f;
+        /// <summary>
+        /// Zorluk 0..1 (hava sertliği %50 -> 0, %100 -> 1). Arttıkça türbülans kanadı kapalı tutar:
+        /// kendiliğinden açılma yavaşlar ve %90'ın üstünde (0.8) tamamen durur; pompa daha derin ve daha
+        /// uzun olmalıdır; kapanan kanat daha sert döner; önden kapanma daha uzun kapalı kalır.
+        /// </summary>
+        [System.NonSerialized] public float difficulty;
+        /// <summary>Yere değen kanat ucunun kıvrılması (toplam açıklığın oranı); uçuş simülasyonu verir.</summary>
+        [System.NonSerialized] public float groundCurlLeft;
+        [System.NonSerialized] public float groundCurlRight;
+        // Kumaşın o an gösterilen biçimi. Kanat bir karede biçim değiştiremez: hücreler ancak içindeki hava
+        // boşaldıkça söner (hızlı) ve hava girişlerinden doldukça açılır (daha yavaş). Hedef durum ne kadar
+        // ani değişirse değişsin (dalış, zincirleme kapanma, hareketin bitmesi) gösterilen biçim bu hızlarla
+        // ve hep bir önceki biçimden devam ederek izler.
+        float _shLeft, _shRight, _shFrontal, _shStall, _shPulse;
+
+        static float Follow(float shown, float target, float closeRate, float openRate, float dt)
+        {
+            return Mathf.MoveTowards(shown, target, (target > shown ? closeRate : openRate) * dt);
+        }
         float _energy = 1f;
 
         public ManeuverKind Current { get { return _kind; } }
         /// <summary>Yerden yükseklik (m).</summary>
         public float HeightAboveGround
         {
-            get { return transform.position.y - SimEnvironment.Height(transform.position.x, transform.position.z); }
+            get { return transform.position.y - SimEnvironment.SurfaceHeight(transform.position.x, transform.position.z); }
         }
         public float SinkRate { get { return _sink; } }
         /// <summary>Yakalanmayan öne atılmadan doğan zincirleme kapanma sayısı.</summary>
@@ -155,7 +174,7 @@ namespace ParaglidingSim
         public void ResetHeight()
         {
             Vector3 p = transform.position;
-            p.y = SimEnvironment.Height(p.x, p.z) + SimEnvironment.StartHeightAboveGround;
+            p.y = SimEnvironment.SurfaceHeight(p.x, p.z) + SimEnvironment.StartHeightAboveGround;
             transform.position = p;
         }
 
@@ -207,8 +226,13 @@ namespace ParaglidingSim
                         {
                             float natural = _t > 1.0f
                                 ? Mathf.Lerp(0.35f, 0f, Mathf.Clamp01((_level - 0.35f) / 0.30f)) : 0f;
+                            float diff = Mathf.Clamp01(difficulty);
+                            // Kendiliğinden açılma zorlukla hızla azalır; %90'ın üstünde hiç olmaz.
+                            natural *= diff >= 0.8f ? 0f : Mathf.Pow(1f - diff, 1.5f);
                             float closedBrake = sign < 0f ? _wing.leftBrake : _wing.rightBrake;
-                            float pumpRate = closedBrake > 0.30f ? 0.9f * closedBrake : 0f;
+                            // Pompa: zorluk arttıkça daha derin çekmek gerekir ve aynı fren daha yavaş açar.
+                            float pumpThr = Mathf.Lerp(0.30f, 0.55f, diff);
+                            float pumpRate = closedBrake > pumpThr ? 0.9f * closedBrake * (1f - 0.55f * diff) : 0f;
                             float before = _amt;
                             _amt = Mathf.Max(0f, _amt - (natural + pumpRate) * dt);
                             // Kapanan yarı dolduğu an yeniden taşımaya başlar: kanat karşı yöne doğru silkinir
@@ -227,7 +251,7 @@ namespace ParaglidingSim
                     if (sign < 0f) st.collapseLeft = amount; else st.collapseRight = amount;
                     // Açık yarı uçmaya devam eder, kapanan yarı sürükleme yapar: yatış, dönüş ve öne dalış
                     // kapanan alanla ve hızın karesiyle büyür.
-                    float k = _level / 0.5f * _energy;
+                    float k = _level / 0.5f * _energy * (1f + 0.4f * Mathf.Clamp01(difficulty));
                     if (_brakesTaken)
                     {
                         // Pilot ~0.3 s tepki süresiyle açık tarafa ağırlık verip karşı fren uygular,
@@ -272,13 +296,17 @@ namespace ParaglidingSim
                     float big = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((_level - 0.6f) / 0.4f));
                     float hold = 0.30f + 0.85f * _level + 1.4f * big;
                     if (_brakesTaken) hold *= 0.75f; // kısa fren darbesi hücum kenarını daha çabuk doldurur
+                    if (pilotControlled) hold *= 1f + 0.8f * Mathf.Clamp01(difficulty);   // sert havada daha uzun kapalı kalır
                     float tOpen = 0.25f + hold;
                     if (pilotControlled)
                     {
                         // Kılavuz: önden kapanma normalde kendiliğinden açılır; kısa simetrik fren hızlandırır.
                         float sym = Mathf.Min(_wing.leftBrake, _wing.rightBrake);
-                        if (_earlyOpen < 0f && _t > 0.30f && sym > 0.20f) _earlyOpen = _t;
+                        // Zorluk arttıkça hücum kenarını doldurmak için daha belirgin bir fren darbesi gerekir.
+                        if (_earlyOpen < 0f && _t > 0.30f && sym > Mathf.Lerp(0.20f, 0.40f, Mathf.Clamp01(difficulty))) _earlyOpen = _t;
                         if (_earlyOpen >= 0f) tOpen = Mathf.Min(tOpen, _earlyOpen);
+                        // Çok sert hava: pilot simetrik frenle doldurmadıkça hücum kenarı kapalı kalır.
+                        else if (difficulty >= 0.8f) tOpen = Mathf.Max(tOpen, _t + 0.5f);
                     }
                     float tDone = tOpen + 0.5f;
                     float p;
@@ -312,7 +340,8 @@ namespace ParaglidingSim
                     {
                         float dive = Mathf.Clamp01(_t / 0.25f);
                         pitchT = Mathf.Lerp(_pitch, 108f, dive);
-                        st.frontal = Mathf.Max(st.frontal, 1f);
+                        // Hatlar kanat öne geçtikçe boşalır: hücum kenarı yunuslamayla orantılı kapanır.
+                        st.frontal = Mathf.Max(st.frontal, Mathf.Clamp01((_pitch - 30f) / 35f));
                         st.pulse = Mathf.Sin(_t * 13f);
                         omega = 3.6f;
                         zeta = 0.45f;
@@ -418,6 +447,24 @@ namespace ParaglidingSim
             _sink = Mathf.MoveTowards(_sink, sinkT, 9f * dt);
             _turnRate = Mathf.MoveTowards(_turnRate, turnT, 120f * dt);
 
+            // Yere değen uç kıvrılır (hangi hareket sürerse sürsün).
+            st.collapseLeft = Mathf.Max(st.collapseLeft, Mathf.Clamp01(groundCurlLeft));
+            st.collapseRight = Mathf.Max(st.collapseRight, Mathf.Clamp01(groundCurlRight));
+            // Biçim süreklidir: sönme hızlı, dolma yavaş. Çırpınma genliği de biçimle birlikte büyür/söner.
+            _shLeft = Follow(_shLeft, st.collapseLeft, 4.5f, 1.5f, dt);
+            _shRight = Follow(_shRight, st.collapseRight, 4.5f, 1.5f, dt);
+            _shFrontal = Follow(_shFrontal, st.frontal, 5.0f, 1.9f, dt);
+            _shStall = Follow(_shStall, st.stall, 2.6f, 1.3f, dt);
+            float upsetNow = Mathf.Max(Mathf.Max(_shLeft, _shRight), Mathf.Max(_shFrontal, _shStall));
+            // Hedefte çırpınma bitse bile kumaş dolana kadar dalgalanmayı sürdürür.
+            float flutter = Mathf.Abs(st.pulse) > 0.001f ? st.pulse : Mathf.Sin(_t * 9f) * Mathf.Clamp01(upsetNow * 2f);
+            _shPulse = Mathf.Lerp(_shPulse, flutter, 1f - Mathf.Exp(-dt / 0.05f));
+            st.collapseLeft = _shLeft;
+            st.collapseRight = _shRight;
+            st.frontal = _shFrontal;
+            st.stall = _shStall;
+            st.pulse = _shPulse;
+
             st.attitude = Quaternion.Euler(_pitch, _yaw, _roll);
             _wing.canopyState = st;
 
@@ -426,7 +473,7 @@ namespace ParaglidingSim
             if (_sink > 0.01f)
             {
                 Vector3 pos = transform.position;
-                float floor = SimEnvironment.Height(pos.x, pos.z) + floorAgl;
+                float floor = SimEnvironment.SurfaceHeight(pos.x, pos.z) + floorAgl;
                 pos.y = Mathf.Max(floor, pos.y - _sink * dt);
                 transform.position = pos;
             }

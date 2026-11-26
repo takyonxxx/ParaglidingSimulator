@@ -114,8 +114,24 @@ namespace ParaglidingSim
             // Hatlar: her dilim sınırından (etekteki bağlantı noktası) toplanma noktasına; ortada tepe hattı;
             // toplanma noktasından harnese iki kolon.
             Vector3 confluence = new Vector3(0f, BridleLength, 0f);
+            // Hatlar dümdüz değildir: yük altında bile hava akımıyla dışa doğru hafifçe kavis yapar ve
+            // kubbeye yaklaşırken açılır. Her hat kısa parçalardan oluşan yumuşak bir eğridir.
             for (int k = 0; k < Gores; k++)
-                Tube(verts, lines, confluence, Dome(1f, 2f * Mathf.PI * k / Gores), 0.010f);
+            {
+                Vector3 rim = Dome(1f, 2f * Mathf.PI * k / Gores);
+                Vector3 radial = new Vector3(rim.x, 0f, rim.z).normalized;
+                const int parts = 8;
+                Vector3 prev = confluence;
+                for (int q = 1; q <= parts; q++)
+                {
+                    float f = q / (float)parts;
+                    // Kavis ortada en büyük; üst bölümde hat kubbe kenarına teğet yaklaşsın diye biraz daha açılır.
+                    float bow = 0.22f * Mathf.Sin(Mathf.PI * f) + 0.10f * Mathf.Sin(Mathf.PI * f * f);
+                    Vector3 pt = Vector3.Lerp(confluence, rim, f) + radial * bow;
+                    Tube(verts, lines, prev, pt, 0.009f);
+                    prev = pt;
+                }
+            }
             Tube(verts, lines, confluence, Dome(0.001f, 0f), 0.010f);
             // Kolon (toplanma noktasından harnese) ayrı çizilir: omuzlara bağlı kalması gerekir.
 

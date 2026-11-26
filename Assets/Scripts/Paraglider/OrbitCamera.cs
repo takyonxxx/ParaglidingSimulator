@@ -67,17 +67,17 @@ namespace ParaglidingSim
             // (yüzeyin üstünde kalan en uzak mesafe); o da yetmezse yüzeyin üstüne kaldırılır ve yeniden
             // izlenen noktaya çevrilir.
             const float clearance = 1.8f;
-            if (camPos.y < SimEnvironment.Height(camPos.x, camPos.z) + clearance)
+            if (camPos.y < SimEnvironment.SurfaceHeight(camPos.x, camPos.z) + clearance)
             {
                 float lo = 0f, hi = distance;
                 for (int i = 0; i < 10; i++)
                 {
                     float mid = 0.5f * (lo + hi);
                     Vector3 p = pivot + back * mid;
-                    if (p.y >= SimEnvironment.Height(p.x, p.z) + clearance) lo = mid; else hi = mid;
+                    if (p.y >= SimEnvironment.SurfaceHeight(p.x, p.z) + clearance) lo = mid; else hi = mid;
                 }
                 camPos = pivot + back * Mathf.Max(lo, Mathf.Min(distance, 3f));
-                float floor = SimEnvironment.Height(camPos.x, camPos.z) + clearance;
+                float floor = SimEnvironment.SurfaceHeight(camPos.x, camPos.z) + clearance;
                 if (camPos.y < floor) camPos.y = floor;
                 Vector3 look = pivot - camPos;
                 if (look.sqrMagnitude > 0.01f) camRot = Quaternion.LookRotation(look, Vector3.up);
