@@ -18,8 +18,11 @@ namespace ParaglidingSim
         public const float CentreLatDeg = 36.540f, CentreLonDeg = 29.150f;
         /// <summary>Babadağ 1700 m kalkış pisti (veriden seçilen, 1700 m'deki en düz sırt noktası).</summary>
         public static readonly Vector3 Takeoff1700 = new Vector3(1800f, 1711f, -90f);
-        /// <summary>Uçuşun başladığı yer: pistin 350 m önü (yokuş aşağı), kanat denize / vadiye dönük.</summary>
-        public const float StartX = 1581f, StartZ = 183f, StartHeadingDeg = 321f;
+        /// <summary>
+        /// Uçuşun başladığı yer: pistin 350 m önü, sırtın en belirgin (en sivri) hattı üzerinde; kanat sırt
+        /// boyunca aşağıya, denize / vadiye dönük (312°). Teleferiğin üst bölümü de bu hattı izler.
+        /// </summary>
+        public const float StartX = 1540f, StartZ = 144f, StartHeadingDeg = 312f;
         public const int TextureSize = 2048;       // pikseli ~6 m (1024'te ~12 m idi: yakından bulanıktı)
         /// <summary>
         /// Başlangıç yüksekliği (yerden, m). Varsayılan, pistin önünde 1700 m irtifaya denk gelir (zemin ~1595 m).
@@ -901,18 +904,32 @@ namespace ParaglidingSim
         }
 
         /// <summary>
-        /// Teleferik iki bölümdür. Üst bölüm 1700 m pistinden sırtın eğim hattı boyunca (uçuşun başladığı
-        /// yerin tam altından, 321°) 1200 m ara istasyonuna iner. Alt bölüm ara istasyondan hafifçe sola
-        /// (293°) dönerek Ölüdeniz - Hisarönü arasındaki alt istasyona (~290 m) iner.
+        /// Teleferik iki bölümdür. Üst bölüm 1700 m pistinden sırtın en sivri hattı boyunca (312°; veride sırt
+        /// belirginliğinin en yüksek olduğu yön) 1200 m ara istasyonuna iner. Alt bölüm ara istasyondan sola
+        /// (288°) dönerek Ölüdeniz'in üstündeki alt istasyona (~255 m) iner.
         /// </summary>
-        public static readonly Vector3 CableBase = new Vector3(-1200f, 0f, 1900f);
-        public static readonly Vector3 CableMid = new Vector3(904f, 1200f, 1017f);
+        public static readonly Vector3 CableBase = new Vector3(-1400f, 0f, 1700f);
+        public static readonly Vector3 CableMid = new Vector3(495f, 1200f, 1085f);
+
+        /// <summary>Nokta teleferik hattına (ya da piste) margin metreden yakın mı? Antenler oraya konmaz.</summary>
+        static bool NearCable(float x, float z, float margin)
+        {
+            Vector2 p = new Vector2(x, z);
+            Vector2[] pts = { new Vector2(CableBase.x, CableBase.z), new Vector2(CableMid.x, CableMid.z), new Vector2(Takeoff1700.x, Takeoff1700.z) };
+            for (int i = 0; i < 2; i++)
+            {
+                Vector2 d = pts[i + 1] - pts[i];
+                float t = Mathf.Clamp01(Vector2.Dot(p - pts[i], d) / d.sqrMagnitude);
+                if ((pts[i] + t * d - p).sqrMagnitude < margin * margin) return true;
+            }
+            return (pts[2] - p).sqrMagnitude < (margin + 250f) * (margin + 250f);
+        }
 
         /// <summary>
         /// Babadağ teleferiği ve 1700 m tesisi. Direkler araziye göre yerleşir ve halatı yerden yüksekte
         /// tutar; halat direkler arasında hafifçe sarkar, üstünde aralıklı kabinler asılıdır. Üstte: istasyon
-        /// binası, camlı restoran ve seyir terası, kalkış pisti (yeşil halı) ve rüzgâr tulumu. Güzergâh ve
-        /// bina biçimleri yaklaşıktır.
+        /// binası, pusula güllü beton kalkış pisti, taş döşeli hazırlık alanı, ahşap restoran ve teras, üst
+        /// pistlere çıkan telesiyej ve rüzgâr tulumu (kullanıcının fotoğraflarına göre). Ölçüler yaklaşıktır.
         /// </summary>
         static void BuildCableCar()
         {
@@ -933,7 +950,7 @@ namespace ParaglidingSim
             float len1 = d1.magnitude;
             d1 /= len1;
             Vector3 d2 = new Vector3(Takeoff1700.x - midFlat.x, 0f, Takeoff1700.z - midFlat.z);
-            float len2 = d2.magnitude - 70f;                   // üst istasyon pistin 70 m altında, aynı sırtta
+            float len2 = d2.magnitude - 95f;                   // üst istasyon pistin 95 m ilerisinde, sırtın burnunda
             d2 /= d2.magnitude;
             // Üst bölümün yönü hattın tepedeki yönüdür: istasyon, tesis ve kabinler buna göre döner.
             Vector3 dir = d2;
@@ -1042,49 +1059,147 @@ namespace ParaglidingSim
             Vector3 hi = ground(len);
             station(hi, 1.0f, false, d2);
 
-            // ---- 1700 m tesisi: camlı restoran, seyir terası, korkuluk ----
-            Vector3 rest = hi + perp * 34f + dir * 6f;
-            rest.y = Height(rest.x, rest.z);
-            Box(deckV, deckT, rest - Vector3.up * 2.5f, 17f, 2.9f, 13f, yaw);                      // teras (yamaçtan taşan döşeme)
-            Box(wallV, wallT, rest + Vector3.up * 0.4f - dir * 3f, 10f, 4.2f, 6f, yaw);
-            Box(glassV, glassT, rest + Vector3.up * 1.3f - dir * 3f, 10.08f, 2.4f, 6.08f, yaw);
-            Box(roofV, roofT, rest + Vector3.up * 4.6f - dir * 3f, 11f, 0.35f, 7f, yaw);
-            Quaternion rq = Quaternion.Euler(0f, yaw, 0f);
-            Vector3[] rail =
-            {
-                rest + rq * new Vector3(-17f, 0.4f, -13f), rest + rq * new Vector3(17f, 0.4f, -13f),
-                rest + rq * new Vector3(17f, 0.4f, 13f), rest + rq * new Vector3(-17f, 0.4f, 13f),
-            };
-            for (int i = 0; i < 4; i++)
-            {
-                Beam(steelV, steelT, rail[i] + Vector3.up * 1.1f, rail[(i + 1) % 4] + Vector3.up * 1.1f, 0.05f);
-                Beam(steelV, steelT, rail[i], rail[i] + Vector3.up * 1.1f, 0.05f);
-            }
+            // Üst istasyon: fotoğraflardaki gibi koyu çatılı, kırmızı duvarlı.
+            Box(redV, redT, new Vector3(hi.x, hi.y - 1.0f, hi.z), 9.12f, 2.6f, 16.12f, yaw);
 
-            // ---- Kalkış pisti: yamaca serili yeşil halı, uçuş yönüne (başlangıç yönü) doğru iner ----
-            Quaternion tq = Quaternion.Euler(0f, StartHeadingDeg, 0f);
-            Vector3 tf = tq * Vector3.forward, tr = tq * Vector3.right;
-            const int nx = 6, nz = 10;
-            const float halfW = 16f, runLen = 62f;
-            Vector3[,] grid = new Vector3[nx + 1, nz + 1];
-            for (int ix = 0; ix <= nx; ix++)
-                for (int iz = 0; iz <= nz; iz++)
+            // ---- 1700 m kalkış alanı (fotoğraflara göre) ----
+            // Pist batıya, denize bakar: açık renkli beton, eğimli geniş bir dikdörtgen; ortasında pusula gülü.
+            // Arkasında (yokuş yukarı) taş döşeli hazırlık alanı, onun arkasında ahşap restoran ve teras.
+            // Teleferik istasyonu pistin sağ ön çaprazında, sırtın burnundadır; arkadan telesiyej üst pistlere çıkar.
+            var padV = new System.Collections.Generic.List<Vector3>(); var padT = new System.Collections.Generic.List<int>();
+            var paveV = new System.Collections.Generic.List<Vector3>(); var paveT = new System.Collections.Generic.List<int>();
+            var woodV = new System.Collections.Generic.List<Vector3>(); var woodT = new System.Collections.Generic.List<int>();
+            var markV = new System.Collections.Generic.List<Vector3>(); var markT = new System.Collections.Generic.List<int>();
+            const float padYaw = 270f, padHalfW = 34f, padLen = 64f, apron = 22f;
+            Quaternion pq = Quaternion.Euler(0f, padYaw, 0f);
+            Vector3 pf = pq * Vector3.forward, pr = pq * Vector3.right;
+            Vector3 pc = new Vector3(Takeoff1700.x, 0f, Takeoff1700.z);
+            float yTop = Height(pc.x, pc.z);
+            Vector3 pbot = pc + pf * padLen;
+            float padSlope = Mathf.Clamp((yTop - Height(pbot.x, pbot.z)) / padLen, 0.14f, 0.40f);
+            // Pist düzgün bir eğik düzlemdir; arazi düzlemin üstüne çıkıyorsa pist araziyi izler (gömülmez).
+            System.Func<float, float, float, Vector3> onPad = (u, w, lift) =>
+            {
+                Vector3 q = pc + pf * u + pr * w;
+                float plane = yTop + 0.6f - padSlope * Mathf.Max(0f, u);
+                q.y = Mathf.Max(plane, Mathf.Max(Height(q.x, q.z), MeshHeight(q.x, q.z)) + 0.3f) + lift;
+                return q;
+            };
+            const int gw = 8, gl = 10;
+            for (int ix = 0; ix < gw; ix++)
+                for (int iz = 0; iz < gl; iz++)
                 {
-                    Vector3 q = new Vector3(Takeoff1700.x, 0f, Takeoff1700.z) + tr * Mathf.Lerp(-halfW, halfW, ix / (float)nx)
-                                + tf * Mathf.Lerp(-10f, runLen, iz / (float)nz);
-                    q.y = Mathf.Max(Height(q.x, q.z), MeshHeight(q.x, q.z)) + 0.35f;
-                    grid[ix, iz] = q;
+                    float w0 = Mathf.Lerp(-padHalfW, padHalfW, ix / (float)gw), w1 = Mathf.Lerp(-padHalfW, padHalfW, (ix + 1) / (float)gw);
+                    float u0 = padLen * iz / gl, u1 = padLen * (iz + 1) / gl;
+                    Quad(padV, padT, onPad(u0, w0, 0f), onPad(u1, w0, 0f), onPad(u1, w1, 0f), onPad(u0, w1, 0f));
                 }
-            for (int ix = 0; ix < nx; ix++)
-                for (int iz = 0; iz < nz; iz++)
-                    Quad(turfV, turfT, grid[ix, iz], grid[ix, iz + 1], grid[ix + 1, iz + 1], grid[ix + 1, iz]);
+            for (int ix = 0; ix < gw; ix++)
+                for (int iz = 0; iz < 3; iz++)
+                {
+                    float w0 = Mathf.Lerp(-padHalfW, padHalfW, ix / (float)gw), w1 = Mathf.Lerp(-padHalfW, padHalfW, (ix + 1) / (float)gw);
+                    float u0 = -apron + apron * iz / 3f, u1 = -apron + apron * (iz + 1) / 3f;
+                    Quad(paveV, paveT, onPad(u0, w0, 0f), onPad(u1, w0, 0f), onPad(u1, w1, 0f), onPad(u0, w1, 0f));
+                }
+            // Pusula gülü: iki halka, dört uzun ve dört kısa sivri uç (uzunların yarısı kırmızı).
+            {
+                float cu = padLen * 0.52f;
+                System.Func<float, float, Vector3> rose = (a, b) => onPad(cu + a, b, 0.14f);
+                const int ringSeg = 40;
+                for (int i = 0; i < ringSeg; i++)
+                {
+                    float a0 = 2f * Mathf.PI * i / ringSeg, a1 = 2f * Mathf.PI * (i + 1) / ringSeg;
+                    for (int rr = 0; rr < 2; rr++)
+                    {
+                        float r0 = rr == 0 ? 9.6f : 6.4f, r1 = rr == 0 ? 10.1f : 6.65f;
+                        Quad(markV, markT, rose(Mathf.Cos(a0) * r0, Mathf.Sin(a0) * r0), rose(Mathf.Cos(a0) * r1, Mathf.Sin(a0) * r1),
+                            rose(Mathf.Cos(a1) * r1, Mathf.Sin(a1) * r1), rose(Mathf.Cos(a1) * r0, Mathf.Sin(a1) * r0));
+                    }
+                }
+                for (int i = 0; i < 8; i++)
+                {
+                    bool major = i % 2 == 0;
+                    float ang = Mathf.PI * i / 4f, tip = major ? 11.6f : 6.2f, wid = major ? 1.5f : 1.0f;
+                    Vector2 d2d = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)), n2d = new Vector2(-d2d.y, d2d.x);
+                    Vector3 c0 = rose(0f, 0f), tp = rose(d2d.x * tip, d2d.y * tip);
+                    Vector2 sh = d2d * (tip * 0.16f);
+                    Vector3 sl = rose(sh.x + n2d.x * wid, sh.y + n2d.y * wid), sr = rose(sh.x - n2d.x * wid, sh.y - n2d.y * wid);
+                    // Her uç iki yarımdır: biri koyu, biri (uzun uçlarda) kırmızı.
+                    Quad(markV, markT, c0, sl, tp, tp);
+                    if (major) Quad(redV, redT, c0, tp, sr, sr); else Quad(markV, markT, c0, tp, sr, sr);
+                }
+            }
+            // Restoran: pistin arkasında, boyunca uzanan ahşap yapı; önünde teras, kuzey ucunda iki katlı bölüm.
+            {
+                Vector3 rb = pc + pf * (-apron - 9f) + pr * (-6f);
+                rb.y = Mathf.Max(Height(rb.x, rb.z), yTop) - 0.8f;
+                Box(woodV, woodT, rb, 24f, 4.2f, 5.5f, padYaw);
+                Box(glassV, glassT, rb + Vector3.up * 1.5f, 24.06f, 1.9f, 5.56f, padYaw);
+                Box(roofV, roofT, rb + Vector3.up * 4.2f, 25.5f, 0.35f, 7f, padYaw);
+                Box(deckV, deckT, rb + pf * 8.5f - Vector3.up * 0.3f, 24f, 1.3f, 3.2f, padYaw);                 // teras
+                Vector3 tw = rb + pr * 33f;
+                tw.y = Mathf.Max(Height(tw.x, tw.z), yTop) - 0.8f;
+                Box(woodV, woodT, tw, 8f, 7.4f, 6.5f, padYaw);
+                Box(glassV, glassT, tw + Vector3.up * 4.4f, 8.06f, 2.0f, 6.56f, padYaw);
+                Roof(roofV, roofT, tw + Vector3.up * 7.4f, 8f, 1.6f, 6.5f, padYaw);
+                // Terasın korkuluğu
+                Vector3 r0 = rb + pf * 11.7f - pr * 24f + Vector3.up * 1.0f, r1 = rb + pf * 11.7f + pr * 24f + Vector3.up * 1.0f;
+                Beam(steelV, steelT, r0 + Vector3.up * 1.1f, r1 + Vector3.up * 1.1f, 0.05f);
+                for (int i = 0; i <= 8; i++)
+                {
+                    Vector3 post = Vector3.Lerp(r0, r1, i / 8f);
+                    Beam(steelV, steelT, post, post + Vector3.up * 1.1f, 0.05f);
+                }
+            }
+            // Telesiyej: pistin arkasından üst pistlere (zirve yönüne) çıkar; T direkler, iki halat, asılı koltuklar.
+            {
+                Vector3 cs = pc + pf * (-apron - 34f) + pr * (-30f);
+                Vector3 toSummit = new Vector3(2730f - cs.x, 0f, -1080f - cs.z).normalized;
+                Vector3 cperp = new Vector3(toSummit.z, 0f, -toSummit.x);
+                const float liftLen = 620f, pylonGap = 62f;
+                int np = Mathf.RoundToInt(liftLen / pylonGap);
+                Vector3[] ct = new Vector3[np + 1];
+                for (int i = 0; i <= np; i++)
+                {
+                    Vector3 g = cs + toSummit * (liftLen * i / np);
+                    g.y = Height(g.x, g.z);
+                    ct[i] = g + Vector3.up * 9f;
+                    Beam(steelV, steelT, g - Vector3.up, ct[i], 0.28f);
+                    Beam(steelV, steelT, ct[i] - cperp * 2.6f, ct[i] + cperp * 2.6f, 0.16f);
+                }
+                float chairAt = 8f;
+                for (int i = 0; i < np; i++)
+                {
+                    float sl = (ct[i + 1] - ct[i]).magnitude;
+                    for (int side = -1; side <= 1; side += 2)
+                        Beam(cableV, cableT, ct[i] + cperp * (side * 2.2f), ct[i + 1] + cperp * (side * 2.2f), 0.04f);
+                    while (chairAt < sl)
+                    {
+                        for (int side = -1; side <= 1; side += 2)
+                        {
+                            Vector3 hp = Vector3.Lerp(ct[i], ct[i + 1], Mathf.Clamp01((chairAt + (side > 0 ? 0f : 11f)) / sl)) + cperp * (side * 2.2f);
+                            Beam(steelV, steelT, hp, hp - Vector3.up * 2.6f, 0.035f);
+                            Beam(steelV, steelT, hp - Vector3.up * 2.6f - toSummit * 0.0f - cperp * 0.75f, hp - Vector3.up * 2.6f + cperp * 0.75f, 0.10f);
+                            Beam(steelV, steelT, hp - Vector3.up * 2.0f - cperp * 0.75f, hp - Vector3.up * 2.0f + cperp * 0.75f, 0.03f);
+                        }
+                        chairAt += 22f;
+                    }
+                    chairAt -= sl;
+                }
+                // Alt ve üst telesiyej durakları
+                Vector3 s0 = cs; s0.y = Height(s0.x, s0.z) - 0.6f;
+                Box(wallV, wallT, s0, 4f, 3.4f, 5f, Mathf.Atan2(toSummit.x, toSummit.z) * Mathf.Rad2Deg);
+                Vector3 s1 = cs + toSummit * liftLen; s1.y = Height(s1.x, s1.z) - 0.6f;
+                Box(wallV, wallT, s1, 4f, 3.4f, 5f, Mathf.Atan2(toSummit.x, toSummit.z) * Mathf.Rad2Deg);
+            }
             // Rüzgâr tulumu: pistin kenarında direk ve kırmızı-beyaz tulum.
-            Vector3 sock = grid[nx, 2] + tr * 4f;
-            sock.y = Height(sock.x, sock.z);
-            Beam(steelV, steelT, sock, sock + Vector3.up * 6.5f, 0.06f);
-            Vector3 wdir = AirModel.WindDir;
-            Beam(redV, redT, sock + Vector3.up * 6.3f, sock + Vector3.up * 6.1f + wdir * 1.6f, 0.22f);
-            Beam(wallV, wallT, sock + Vector3.up * 6.1f + wdir * 1.6f, sock + Vector3.up * 5.8f + wdir * 3.0f, 0.15f);
+            {
+                Vector3 sock = onPad(6f, -padHalfW - 5f, 0f);
+                sock.y = Height(sock.x, sock.z);
+                Beam(steelV, steelT, sock, sock + Vector3.up * 6.5f, 0.06f);
+                Vector3 wdir = AirModel.WindDir;
+                Beam(redV, redT, sock + Vector3.up * 6.3f, sock + Vector3.up * 6.1f + wdir * 1.6f, 0.22f);
+                Beam(wallV, wallT, sock + Vector3.up * 6.1f + wdir * 1.6f, sock + Vector3.up * 5.8f + wdir * 3.0f, 0.15f);
+            }
 
             GameObject root = new GameObject("CableCar");
             Emit("Steel", steelV, steelT, new Color(0.62f, 0.64f, 0.67f), root.transform);
@@ -1095,6 +1210,10 @@ namespace ParaglidingSim
             Emit("StationRoofs", roofV, roofT, new Color(0.34f, 0.37f, 0.42f), root.transform);
             Emit("Terrace", deckV, deckT, new Color(0.62f, 0.52f, 0.40f), root.transform);
             Emit("TakeoffTurf", turfV, turfT, new Color(0.22f, 0.55f, 0.24f), root.transform);
+            Emit("TakeoffPad", padV, padT, new Color(0.90f, 0.88f, 0.83f), root.transform);
+            Emit("TakeoffApron", paveV, paveT, new Color(0.72f, 0.70f, 0.66f), root.transform);
+            Emit("PadMarks", markV, markT, new Color(0.24f, 0.25f, 0.28f), root.transform);
+            Emit("Wood", woodV, woodT, new Color(0.52f, 0.33f, 0.20f), root.transform);
             Emit("Red", redV, redT, new Color(0.88f, 0.12f, 0.08f), root.transform);
         }
 
@@ -1462,8 +1581,8 @@ namespace ParaglidingSim
             var masts = new System.Collections.Generic.List<Vector4>();
             for (int i = 0; i < peaks.Count && masts.Count < 7; i++)
             {
-                bool ok = true;
-                for (int j = 0; j < masts.Count; j++)
+                bool ok = !NearCable(peaks[i].x, peaks[i].z, 350f);        // teleferik hattı ve pist çevresi boş kalır
+                for (int j = 0; ok && j < masts.Count; j++)
                     if ((masts[j].x - peaks[i].x) * (masts[j].x - peaks[i].x) + (masts[j].z - peaks[i].z) * (masts[j].z - peaks[i].z) < 1500f * 1500f) { ok = false; break; }
                 if (ok) masts.Add(peaks[i]);
             }
