@@ -45,6 +45,12 @@ namespace ParaglidingSim
         float _diveT;     // önden kapanmanın başındaki dalış evresinin süresi (0 = yok)
         [System.NonSerialized] public float manualStall;
         [System.NonSerialized] public float manualPitch;
+        /// <summary>
+        /// Kapanma anındaki dinamik basınç oranı (trim hızında 1). Uçuş simülasyonu her karede yazar; hareket
+        /// başladığı andaki değer o kapanmanın şiddetini belirler.
+        /// </summary>
+        [System.NonSerialized] public float energy = 1f;
+        float _energy = 1f;
 
         public ManeuverKind Current { get { return _kind; } }
         /// <summary>Yerden yükseklik (m).</summary>
@@ -112,6 +118,7 @@ namespace ParaglidingSim
             _amt = 0f;
             _earlyOpen = -1f;
             _diveT = 0f;
+            _energy = pilotControlled ? Mathf.Clamp(energy, 0.7f, 1.9f) : 1f;
             _kind = kind;
             _t = 0f;
             _level = kind == ManeuverKind.Frontal ? frontalLevel
@@ -203,7 +210,9 @@ namespace ParaglidingSim
                     }
                     float amount = _level * p;
                     if (sign < 0f) st.collapseLeft = amount; else st.collapseRight = amount;
-                    float k = _level / 0.5f;
+                    // Açık yarı uçmaya devam eder, kapanan yarı sürükleme yapar: yatış, dönüş ve öne dalış
+                    // kapanan alanla ve hızın karesiyle büyür.
+                    float k = _level / 0.5f * _energy;
                     if (_brakesTaken)
                     {
                         // Pilot ~0.3 s tepki süresiyle açık tarafa ağırlık verip karşı fren uygular,
@@ -275,10 +284,10 @@ namespace ParaglidingSim
                         _wing.rightBrake = Mathf.Max(_savedRight, b);
                     }
                     float brake = Mathf.Clamp01(0.5f * (_wing.leftBrake + _wing.rightBrake) / 0.5f);
-                    if (_t < tOpen) pitchT = -34f * _level * p;
+                    if (_t < tOpen) pitchT = -34f * _level * p * Mathf.Sqrt(_energy);
                     else if (_t < tOpen + 1.1f)
                     {
-                        pitchT = (27f * _level + 46f * big) * (1f - 0.75f * brake);
+                        pitchT = (27f * _level + 46f * big) * (0.65f + 0.35f * _energy) * (1f - 0.75f * brake);
                         zeta += 0.35f * brake;
                     }
                     // Dalış evresi (yakalanmayan stol çıkışı): kanat pilotun önüne ve altına dalar, hatlar
@@ -300,7 +309,7 @@ namespace ParaglidingSim
                         st.frontal = Mathf.Max(st.frontal, 0.6f * over);
                         st.pulse = over * Mathf.Sin(_t * 11f);
                     }
-                    sinkT = 12f * _level * p + 7f * over;
+                    sinkT = 12f * _level * p * Mathf.Sqrt(_energy) + 7f * over;
                     if (_t < _diveT) sinkT = Mathf.Max(sinkT, 14f);     // serbest düşüşe yakın
                     // Zincirleme (kaskad): büyük bir önden kapanmanın ardından gelen öne atılma frenle
                     // yakalanmazsa kanat pilotun önüne dalar, bir yarısı kapanır ve o yöne dönmeye başlar.

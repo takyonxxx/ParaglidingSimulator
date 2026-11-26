@@ -12,6 +12,7 @@ Türkçe özet aşağıda.
 - **Thermal sources.** Chosen from the terrain in two stages: a *collector* (sun-facing, dry or built-up, sheltered from the wind) and a *trigger* downwind/uphill of it (ridge line, surface boundary, forest edge). Strength follows the sun through the day.
 - **World.** Procedural mountains with erosion gullies, fields, villages with streets, roads, trees, rocks and hilltop masts; time of day advances in real time and moves the sun.
 - **Instruments.** Airspeed, ground speed, vario, glide ratio, altitude above sea level and above ground, wind indicator, last-thermal radar, vario audio.
+- **Language.** Turkish (default) and English, switchable in the panel.
 - **Ready-made manoeuvres.** Wingover, spiral and spin flown by the simulator, plus triggered asymmetric/frontal collapses and stalls.
 
 ## Running

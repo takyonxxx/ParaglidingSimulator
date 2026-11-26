@@ -526,12 +526,12 @@ namespace ParaglidingSim
             }
             int nSel = Mathf.Max(1, AirModel.Thermals.Count);
             // Denetim özeti: seçilen kaynakların, rastgele arazi noktalarının ortalamasına göre nerede durduğu.
-            SourceReport = "Termik kaynakları: " + AirModel.Thermals.Count + " / " + candidates + " aday"
-                           + " | güneşlenme " + (selIns / nSel).ToString("F2") + " (arazi ort. " + (sumIns / candidates).ToString("F2") + ")"
-                           + " | kuruluk " + (selDry / nSel).ToString("F2") + " (arazi ort. " + (sumDry / candidates).ToString("F2") + ")"
-                           + " | korunma " + (selShelter / nSel).ToString("F2")
-                           + " | tetik " + (selTrig / nSel).ToString("F2")
-                           + " | arazi orman ort. " + (sumForest / candidates).ToString("F2");
+            SourceReport = L.T("Termik kaynakları: ") + AirModel.Thermals.Count + " / " + candidates + L.T(" aday")
+                           + L.T(" | güneşlenme ") + (selIns / nSel).ToString("F2") + L.T(" (arazi ort. ") + (sumIns / candidates).ToString("F2") + ")"
+                           + L.T(" | kuruluk ") + (selDry / nSel).ToString("F2") + L.T(" (arazi ort. ") + (sumDry / candidates).ToString("F2") + ")"
+                           + L.T(" | korunma ") + (selShelter / nSel).ToString("F2")
+                           + L.T(" | tetik ") + (selTrig / nSel).ToString("F2")
+                           + L.T(" | arazi orman ort. ") + (sumForest / candidates).ToString("F2");
             Debug.Log(SourceReport);
             AddStartThermal();
         }
