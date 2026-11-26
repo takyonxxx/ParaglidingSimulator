@@ -81,12 +81,14 @@ namespace ParaglidingSim
         }
 
         /// <summary>Harita kenarının dışında arazinin denize indiği kuşağın genişliği (m).</summary>
-        public const float SkirtM = 5000f;
+        public const float SkirtM = 46000f;
 
         /// <summary>
-        /// Gerçek arazi: yükseklik haritasından iki yönlü doğrusal ara değer. Haritanın dışında veri yoktur:
-        /// kenardaki yükseklik dışarı doğru yumuşakça deniz seviyesinin altına iner (kara kesilmiş gibi
-        /// bitmez, uzakta denize karışır); deniz kenarlarında dip olduğu gibi sürer.
+        /// Gerçek arazi: yükseklik haritasından iki yönlü doğrusal ara değer. Haritanın dışında veri yoktur;
+        /// orası gerçek coğrafyanın genel düzenine göre üretilir: batı ve güneybatı açık denizdir (kara kenardan
+        /// kısa bir mesafede, girintili çıkıntılı bir kıyıyla denize iner), kuzey, doğu ve güneydoğu karadır
+        /// (tepeler ve uzakta yükselen dağlar olarak sürer, ufuk pusunda kaybolur). Böylece harita ne denizde ne
+        /// karada düz bir çizgiyle kesilir.
         /// </summary>
         static float RawHeightAndGully(float x, float z, out float gully)
         {
@@ -98,18 +100,25 @@ namespace ParaglidingSim
             {
                 float g0;
                 float edge = RawHeightAndGully(x / scale * 0.9999f, z / scale * 0.9999f, out g0);
-                float t = Mathf.Clamp01((scale - 1f) * halfMap / SkirtM);
-                t = t * t * (3f - 2f * t);
-                float baseH = Mathf.Lerp(edge, Mathf.Min(edge, -8f), t);
-                if (edge <= 0f) return baseH;
-                // Kara kenarının ötesi düz bir rampa değildir: uzaklaştıkça alçalan tepeler ve vadiler (üretilmiş;
-                // gerçek arazi değil). Tepeler harita kenarında ve denize varışta sıfırlanır, böylece ek yeri olmaz.
-                float env = Mathf.Sin(Mathf.PI * Mathf.Clamp01((scale - 1f) * halfMap / SkirtM));
-                env = Mathf.Sqrt(Mathf.Max(0f, env));
-                float hills = 190f * (Mathf.PerlinNoise(x * 0.00055f + 40f, z * 0.00055f + 90f) - 0.42f)
-                              + 80f * (Mathf.PerlinNoise(x * 0.0017f + 7f, z * 0.0017f + 3f) - 0.5f)
+                if (edge <= 0f) return edge;                               // deniz kenarı: dip olduğu gibi sürer
+                float d = (scale - 1f) * halfMap;                          // harita kenarına uzaklık (m)
+                // Kara / deniz yönü: merkezden bakınca 190-310° arası deniz, gerisi kara; sınır 25° içinde ve
+                // gürültüyle oynayarak geçer (düz bir hat olmaz).
+                float brg = Mathf.Repeat(Mathf.Atan2(x, z) * Mathf.Rad2Deg, 360f);
+                brg += 22f * (Mathf.PerlinNoise(x * 0.00035f + 12f, z * 0.00035f + 31f) - 0.5f);
+                float land = 1f - Step(175f, 200f, brg) * (1f - Step(300f, 325f, brg));
+                // Deniz yanı: kıyı kenardan 350-1500 m açıkta, yer yer burun ve koy yaparak.
+                float shore = 350f + 1150f * Mathf.PerlinNoise(x * 0.0009f + 70f, z * 0.0009f + 15f);
+                float hSea = Mathf.Lerp(edge, -10f, Step(0f, shore, d));
+                // Kara yanı: tepeler kenarda sıfırdan başlar; uzaklaştıkça arazi dağlara doğru yükselir.
+                float grow = Step(0f, 900f, d);
+                float far = Step(2500f, 16000f, d);
+                float hills = 210f * (Mathf.PerlinNoise(x * 0.00050f + 40f, z * 0.00050f + 90f) - 0.45f)
+                              + 85f * (Mathf.PerlinNoise(x * 0.0016f + 7f, z * 0.0016f + 3f) - 0.5f)
                               + 26f * (Mathf.PerlinNoise(x * 0.0052f + 21f, z * 0.0052f + 55f) - 0.5f);
-                return baseH + hills * env * Mathf.Clamp01(0.35f + edge / 500f);
+                float ranges = 1100f * Mathf.Pow(Mathf.PerlinNoise(x * 0.00011f + 5f, z * 0.00011f + 77f), 1.6f);
+                float hLand = Mathf.Max(6f, Mathf.Lerp(edge, 260f + ranges, far) + hills * grow);
+                return Mathf.Lerp(hSea, hLand, land);
             }
             float step = TerrainSize / Grid;
             float gx = Mathf.Clamp((x + TerrainSize * 0.5f) / step, 0f, Grid - 0.001f);
@@ -1642,14 +1651,14 @@ namespace ParaglidingSim
         }
 
         /// <summary>
-        /// Arazi eteği: harita kenarından dışarı doğru uzanan, kenardaki yükseklikten denize inen kuşak.
-        /// Yükseklikleri Height verir (harita dışı kuralı); rengi arazi dokusunun kenar pikselidir.
+        /// Arazi eteği: harita kenarından dışarı, ufka kadar uzanan üretilmiş arazi (batıda kısa bir kıyı,
+        /// öbür yanlarda tepeler ve dağlar). Yükseklikleri Height verir (harita dışı kuralı); kendi dokusu vardır.
         /// </summary>
         static void BuildSkirt()
         {
             GameObject terrain = GameObject.Find("Terrain");
             if (terrain == null) return;
-            const int rings = 22, perSide = 180;
+            const int rings = 40, perSide = 180;
             int loop = perSide * 4;
             float half = TerrainSize * 0.5f;
             Vector3[] v = new Vector3[loop * (rings + 1)];
@@ -1665,7 +1674,7 @@ namespace ParaglidingSim
                 for (int r = 0; r <= rings; r++)
                 {
                     float t = r / (float)rings;
-                    float sc = 1f + Mathf.Pow(t, 1.5f) * (SkirtM * 1.15f / half) + (r == 0 ? 0f : 0.0005f);
+                    float sc = 1f + Mathf.Pow(t, 2.3f) * (SkirtM / half) + (r == 0 ? 0f : 0.0005f);
                     float x = ex * half * sc, z = ez * half * sc;
                     v[r * loop + i] = new Vector3(x, r == 0 ? Mathf.Max(Height(ex * half, ez * half), MeshHeight(ex * half * 0.9999f, ez * half * 0.9999f)) : Height(x, z), z);
                     uv[r * loop + i] = new Vector2(x / tile, z / tile);
@@ -1816,7 +1825,9 @@ namespace ParaglidingSim
             Color snow = new Color(0.93f, 0.95f, 0.98f);
             float sinEl;
             Vector3 sun = AirModel.SunDirection(14.5f, out sinEl);
-            for (int iy = 0; iy < size; iy++)
+            // Her satır öbürlerinden bağımsızdır: satırlar işlemci çekirdeklerine dağıtılır (açılış süresinin
+            // büyük kısmı bu dokudur). Paralel çalışma olmazsa sırayla hesaplanır.
+            System.Action<int> row = iy =>
             {
                 for (int ix = 0; ix < size; ix++)
                 {
@@ -1937,6 +1948,15 @@ namespace ParaglidingSim
                     c.a = 1f;
                     pix[iy * size + ix] = c;
                 }
+            };
+            try
+            {
+                System.Threading.Tasks.Parallel.For(0, size, row);
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogWarning("Arazi dokusu paralel hesaplanamadı, sırayla hesaplanıyor: " + e.Message);
+                for (int iy = 0; iy < size; iy++) row(iy);
             }
             Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
             tex.name = "TerrainColour";

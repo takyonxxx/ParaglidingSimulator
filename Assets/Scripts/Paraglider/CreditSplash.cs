@@ -13,7 +13,10 @@ namespace ParaglidingSim
     /// </summary>
     public class CreditSplash : MonoBehaviour
     {
-        const float FadeIn = 0.20f, Hold = 0f, FadeOut = 0.45f;
+        // Yazı kısa görünür (belir, dur, sil: toplam ~0,85 s) ve kurulum başlamadan silinir; kurulum koyu
+        // zeminin arkasında yapılır, bitince zemin oyunun üstünden silinir.
+        const float FadeIn = 0.20f, Hold = 0.45f, TextOut = 0.20f, FadeOut = 0.45f;
+        float _builtAt = -1f;
 
         static System.Action _build;
         float _t;
@@ -40,14 +43,15 @@ namespace ParaglidingSim
         {
             // Kurulum karesi çok uzun sürer: o karenin süresi yazının süresinden sayılmaz.
             _t += Mathf.Min(Time.unscaledDeltaTime, 0.05f);
-            if (!_built && _t >= FadeIn)
+            if (!_built && _t >= FadeIn + Hold + TextOut + 0.02f)
             {
                 _built = true;
                 System.Action b = _build;
                 _build = null;
                 if (b != null) b();
+                _builtAt = _t;
             }
-            if (_t > FadeIn + Hold + FadeOut) Destroy(gameObject);
+            if (_builtAt >= 0f && _t > _builtAt + FadeOut) Destroy(gameObject);
         }
 
         void OnGUI()
@@ -67,11 +71,11 @@ namespace ParaglidingSim
                 _top = new GUIStyle(_name);
                 _top.fontStyle = FontStyle.Normal;
             }
-            float total = FadeIn + Hold + FadeOut;
-            // Zemin sonuna kadar kapalı kalır, son bölümde simülatörün üstünden yumuşakça silinir.
-            float cover = 1f - Smooth((_t - FadeIn - Hold) / FadeOut);
-            float nameA = Smooth(_t / FadeIn) * cover;
-            float topA = Smooth((_t - 0.08f) / FadeIn) * cover;          // üst satır bir an sonra gelir
+            // Zemin kurulum bitene kadar kapalı kalır, sonra simülatörün üstünden yumuşakça silinir.
+            float cover = _builtAt < 0f ? 1f : 1f - Smooth((_t - _builtAt) / FadeOut);
+            float textOut = 1f - Smooth((_t - FadeIn - Hold) / TextOut);
+            float nameA = Smooth(_t / FadeIn) * textOut;
+            float topA = Smooth((_t - 0.06f) / FadeIn) * textOut;          // üst satır bir an sonra gelir
             // Yazı belirdikten sonra büyümez, yerinde durur; kurulum biter bitmez yumuşakça oyuna geçilir.
             const float zoom = 1f;
             // Yazı büyük puntoyla çizilip küçültülür: ölçek değişirken harfler titremez, kenarları yumuşak kalır.

@@ -71,6 +71,10 @@ Ortak gölgelendirici değerleri betikten gelir: `_PgSunDir`, `_PgSunLight`, `_P
 - **Gerçek olan:** arazi biçimi, kıyı, yerleşimlerin yeri. **Üretilmiş olan:** bitki örtüsü (yüksekliğe / eğime
   göre renk), binalar, oteller, yollar, deniz dibi, teleferik güzergâhı ve bina biçimleri, pistin tam yeri
   (veride 1700 m'deki en düz sırt noktası seçildi).
+- Harita dışı (veri yok) `RawHeightAndGully` içinde üretilir: merkezden 190-310° yönleri deniz (kıyı kenardan
+  350-1500 m açıkta), gerisi kara (tepeler, uzakta dağlar, 46 km'ye kadar; `BuildSkirt` ağı ve kendi dokusu).
+  Gerçeğe uygun olması için daha geniş alanın yükseklik verisi indirilmeli (kullanıcıdan indirme izni gerekir).
+- Arazi dokusu satırları `Parallel.For` ile hesaplanır (açılış süresi); olmazsa sıraya düşer.
 - `SimEnvironment` içindeki göl / baraj kodu (`PickLakes`, `BuildWater`, `ApplyLakes`) artık çalışmaz
   (`PickLakes` hemen döner); temizlenebilir.
 
