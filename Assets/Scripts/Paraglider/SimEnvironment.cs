@@ -469,6 +469,14 @@ namespace ParaglidingSim
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Init()
         {
+            // Derlenmiş oyunda açılış yazısı önce belirir, ağır kurulum (arazi, doku, hava) onun arkasında
+            // yapılır; böylece Unity ekranından sonra boş bekleme olmaz. Editörde kurulum hemen yapılır.
+            if (Application.isEditor) Build();
+            else CreditSplash.Begin(Build);
+        }
+
+        static void Build()
+        {
             // Gölgelendiricilerin ortak değerleri: Atmosphere ilk karede güncelleyene kadar geçerli başlangıç.
             Shader.SetGlobalColor("_PgHaze", HazeColor);
             Shader.SetGlobalFloat("_PgSunLight", 1f);
