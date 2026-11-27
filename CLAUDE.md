@@ -337,4 +337,12 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
 - `ParagliderShowcaseUI.TouchMode` (mobil + dokunmatik + gözlük yok): arayüz ölçeği 720 satır (`GuiScale`), sanal çubuklar
   büyür ve ekranın iki yanına alınır (`StickLayout`), çok dokunuş `UpdateTouch` içinde Input System `Touchscreen` ile
   okunur (IMGUI tek dokunuş bilir). Kamera: boş alanda tek parmak = döndür, iki parmak = yakınlaş (`OrbitCamera.TouchOrbit`).
+- Emülatör denemesi (27 Kasım 2026): bu makinede AVD `T527_api30` var (Android 11, x86_64, 1280 x 720 yatay;
+  `%LOCALAPPDATA%\Android\Sdk`). ARM64 telefon APK'sı kuruluyor ve Unity başlıyor ama ilk karelerde
+  `ndk_translation: Undefined instruction 0x5ee1b901` -> SIGILL ile çöküyor: emülatörün ARM çevirmeni Unity'nin
+  bir komutunu tanımıyor (uygulama hatası değil; gerçek ARM64 aygıtta beklenmez, ama aygıtta da denenmedi).
+  x86_64 APK derlemek de mümkün değil: Unity 6000.6 "Target architecture x86_64 is no longer supported and has
+  been removed" diyor (denendi, menü maddesi geri kaldırıldı). **Android sürümü yalnızca gerçek ARM64 aygıtta
+  denenebilir.** Günlükte ayrıca zararsız bir hata var:
+  "class 'SphereCollider' doesn't exist" (`CreatePrimitive`, kod soyma; çarpıştırıcı zaten siliniyor).
 - Açık: panel düğmeleri IMGUI'nin dokunuşu fareye çevirmesine dayanır (aygıtta doğrulanmadı); telefonda kare hızı ve bellek.

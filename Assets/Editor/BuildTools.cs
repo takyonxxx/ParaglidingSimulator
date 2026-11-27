@@ -87,30 +87,38 @@ namespace ParaglidingSim.EditorTools
         [MenuItem("ParaglidingSim/Build Android APK - telefon, tablet (Build klasörü)")]
         public static void BuildAndroid()
         {
+            BuildAndroidFor(AndroidArchitecture.ARM64, OutputAndroidApk, "ANDROID");
+        }
+
+        // Emülatör için x86_64 APK DERLENEMEZ: Unity 6000.6 Android'de x86_64 mimarisini kaldırdı ("Target architecture
+        // x86_64 is no longer supported and has been removed"). Bu makinedeki x86_64 AVD ise ARM64 APK'yı çeviriyle
+        // çalıştırırken "Undefined instruction" ile çöküyor. Yani Android sürümü yalnızca gerçek ARM64 aygıtta denenir.
+        static void BuildAndroidFor(AndroidArchitecture arch, string output, string tag)
+        {
             try
             {
                 // Telefon uygulamasi VR olarak paketlenmesin: OpenXR yukleyicisi Android'den kaldirilir (Quest derlemesi geri kurar).
                 UnityEngine.Debug.Log("Telefon XR: " + QuestXrSetup.Configure(false));
                 SetXrInitOnStart(false);
                 PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
-                PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+                PlayerSettings.Android.targetArchitectures = arch;
                 if ((int)PlayerSettings.Android.minSdkVersion < 29) PlayerSettings.Android.minSdkVersion = (AndroidSdkVersions)29;
                 PlayerSettings.defaultInterfaceOrientation = UIOrientation.LandscapeLeft;
                 BuildPlayerOptions opts = new BuildPlayerOptions();
                 opts.scenes = new[] { "Assets/Scenes/Main.unity" };
-                opts.locationPathName = OutputAndroidApk;
+                opts.locationPathName = output;
                 opts.target = BuildTarget.Android;
                 opts.targetGroup = BuildTargetGroup.Android;
                 opts.options = BuildOptions.None;
                 BuildReport report = BuildPipeline.BuildPlayer(opts);
                 BuildSummary s = report.summary;
-                File.WriteAllText(ResultPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ANDROID result=" + s.result
+                File.WriteAllText(ResultPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + tag + " result=" + s.result
                     + " errors=" + s.totalErrors + " warnings=" + s.totalWarnings + " bytes=" + s.totalSize
                     + " out=" + s.outputPath + "\n");
             }
             catch (Exception e)
             {
-                File.WriteAllText(ResultPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ANDROID exception " + e + "\n");
+                File.WriteAllText(ResultPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + tag + " exception " + e + "\n");
             }
         }
 

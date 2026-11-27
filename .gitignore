@@ -50,3 +50,6 @@ desktop.ini
 /Enzo/
 *.igc
 *.pdf
+
+# Android (gradle / cmake) derleme artığı
+.utmp/
