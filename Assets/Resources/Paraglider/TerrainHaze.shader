@@ -86,9 +86,11 @@ Shader "ParaglidingSim/TerrainHaze"
                     albedo *= lerp(1.0, 0.88 + 0.24 * fine, saturate(1.0 - dist / 600.0) * _Detail);
                 }
                 float3 c = albedo * light;
-                float haze = 1.0 - exp(-dist / max(_HazeDistance, 1.0));
-                c = lerp(c, _PgHaze.rgb, saturate(haze * 0.62));
-                c = lerp(c, _PgHaze.rgb, smoothstep(16000.0, 52000.0, dist));
+                // Hava perspektifi: yakında hafif; 14 km'den sonra hızla artar ve 40 km'de tamamen pus rengine
+                // (gökyüzünün ufuk rengine) varır. Böylece uzak kara / deniz ufukta ayrı renkte bir bant bırakmaz.
+                float haze = 0.62 * (1.0 - exp(-dist / max(_HazeDistance, 1.0)));
+                haze = lerp(haze, 1.0, smoothstep(14000.0, 40000.0, dist));
+                c = lerp(c, _PgHaze.rgb, saturate(haze));
                 return fixed4(c, 1);
             }
             ENDCG

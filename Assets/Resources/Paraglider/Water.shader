@@ -15,7 +15,8 @@ Shader "ParaglidingSim/Water"
         Pass
         {
             Cull Off
-            Offset 1, 1
+            // Derinlik kaydırması (Offset) yoktur: sıyırma açısında uzak denizi dibin arkasına itiyor, dip denizin
+            // içinden görünüyordu. Su altındaki arazi artık hiç çizilmediği için gerek de kalmadı.
 
             CGPROGRAM
             #pragma vertex vert
@@ -30,6 +31,7 @@ Shader "ParaglidingSim/Water"
             float _PgCloudCover;
             float4 _PgSunDir;
             float4 _PgHaze;
+            float4 _PgZenith;
             float _PgSunLight;
 
             float hash21(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
@@ -88,7 +90,7 @@ Shader "ParaglidingSim/Water"
                 r.y = abs(r.y);
 
                 // Gökyüzü yansıması: tepede koyu mavi, ufka doğru pus rengi.
-                float3 zenith = float3(0.26, 0.47, 0.80);
+                float3 zenith = _PgZenith.rgb;
                 float3 sky = lerp(zenith, _PgHaze.rgb, pow(1.0 - saturate(r.y), 3.0));
                 float fres = 0.04 + 0.96 * pow(1.0 - saturate(dot(n, v)), 5.0);
 
@@ -103,9 +105,11 @@ Shader "ParaglidingSim/Water"
                 float glint = pow(saturate(dot(r, sun)), 180.0) * 2.2 * _PgSunLight * (1.0 - shadow);
                 c += float3(1.0, 0.96, 0.86) * glint;
 
-                float haze = 1.0 - exp(-dist / max(_HazeDistance, 1.0));
-                c = lerp(c, _PgHaze.rgb, saturate(haze * 0.62));
-                c = lerp(c, _PgHaze.rgb, smoothstep(16000.0, 52000.0, dist));
+                // Hava perspektifi: yakında hafif; 14 km'den sonra hızla artar ve 40 km'de tamamen pus rengine
+                // (gökyüzünün ufuk rengine) varır. Böylece uzak kara / deniz ufukta ayrı renkte bir bant bırakmaz.
+                float haze = 0.62 * (1.0 - exp(-dist / max(_HazeDistance, 1.0)));
+                haze = lerp(haze, 1.0, smoothstep(14000.0, 40000.0, dist));
+                c = lerp(c, _PgHaze.rgb, saturate(haze));
                 return fixed4(c, 1);
             }
             ENDCG

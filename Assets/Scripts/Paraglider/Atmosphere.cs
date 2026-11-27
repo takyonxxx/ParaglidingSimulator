@@ -42,6 +42,15 @@ namespace ParaglidingSim
         public bool pinned;
         /// <summary>Kaynaktaki arazi normali: o anki güneş açısına göre termiğin gücünü belirler.</summary>
         public Vector3 normal = Vector3.up;
+        /// <summary>
+        /// Güneş ilerledikçe kaynaklar yeniden seçilir. Yeri değişecek termik önce söner (fade 1 -> 0), bulutu
+        /// dağılınca yeni kaynağına taşınır ve orada yeniden güçlenir. hasNext yoksa yalnızca söner (o saatte
+        /// yeterince güneş almayan kaynak).
+        /// </summary>
+        public float fade = 1f;
+        public bool retiring, hasNext;
+        public Vector3 nextSource, nextNormal = Vector3.up;
+        public float nextStrength, nextRadius;
         /// <summary>Biçim düzensizliği için tohum.</summary>
         public float seed;
         /// <summary>
@@ -55,7 +64,7 @@ namespace ParaglidingSim
 
     /// <summary>
     /// Hava modeli. Ölçüm değil, bilinen kurallara dayanan bir yaklaşımdır:
-    ///  - Güneş: enlem 38°K, yaz (deklinasyon +20°); yerel güneş öğlesi 13:00.
+    ///  - Güneş: enlem 36,54°K (Ölüdeniz), temmuz ortası (deklinasyon +21,5°); yerel güneş öğlesi 13:00.
     ///  - Rüzgâr: yere yakın zayıflar (gradyan), irtifayla artar.
     ///  - Yamaç: rüzgârın çarptığı yamaçta hava yükselir, arkasında (lee) çöker ve türbülans yapar.
     ///  - Termik: güneşe bakan, kuru ve dışbükey (sırt / tepe) yerlerden kopar; rüzgârla yatar;
@@ -63,12 +72,16 @@ namespace ParaglidingSim
     /// </summary>
     public static class AirModel
     {
-        public const float LatitudeDeg = 38f;
-        public const float DeclinationDeg = 20f;
+        public const float LatitudeDeg = 36.54f;     // Ölüdeniz - Babadağ
+        /// <summary>Mevsim: temmuz ortası (15 Temmuz'da güneşin deklinasyonu ~+21,5°; ay boyunca +23,1° -> +18,2°).</summary>
+        public const float DeclinationDeg = 21.5f;
         public const float SolarNoonHour = 13f;
 
         /// <summary>Günün saati (ondalık saat). Gerçek zamanla akar.</summary>
         public static float TimeOfDay = 13f;
+        /// <summary>"Simülatörü başlat" denince saatin alındığı değer; ayarlardan değiştirilir (varsayılan 13:00).</summary>
+        public const float DefaultStartHour = 13f;
+        public static float StartHour = DefaultStartHour;
         /// <summary>Rüzgârın estiği yön (derece, kuzeyden saat yönünde; 300 = kuzeybatıdan).</summary>
         public static float WindFromDeg = 300f;
         public static float WindKmh = 12f;
@@ -379,7 +392,7 @@ namespace ParaglidingSim
         void Start()
         {
             SetupSun();
-            BuildThermals();
+            BuildThermals(false);
             BuildClouds();
             SetupVario();
             UpdateSun(true);
@@ -403,7 +416,17 @@ namespace ParaglidingSim
             }
             RenderSettings.sun = _sun;
             Material sky = RenderSettings.skybox;
-            if (sky != null)
+            // Kendi gökyüzümüz: tepede mavi, ufukta ve ufkun altında tam olarak pus rengi (_PgHaze). Arazi ve deniz
+            // de uzakta aynı renge solduğu için ufukta renk bandı kalmaz. (Unity'nin hazır gökyüzü ufku kendi
+            // saçılım hesabıyla sarı-yeşile boyuyordu.) Gölgelendirici yoksa eski gökyüzüne düşülür.
+            Shader ownSky = Resources.Load<Shader>("Paraglider/Sky");
+            if (ownSky == null) ownSky = Shader.Find("ParaglidingSim/Sky");
+            if (ownSky != null && ownSky.isSupported)
+            {
+                _sky = new Material(ownSky);
+                RenderSettings.skybox = _sky;
+            }
+            else if (sky != null)
             {
                 _sky = new Material(sky);
                 // Daha gerçekçi güneş: küçük, parlak disk ve çevresinde yumuşak hale.
@@ -419,6 +442,9 @@ namespace ParaglidingSim
         // Açık havada gök: doygun mavi. Kapalı havada griye döner.
         static readonly Color ClearSkyTint = new Color(0.32f, 0.50f, 0.78f);
         static readonly Color StormSkyTint = new Color(0.52f, 0.55f, 0.60f);
+        // Kendi gökyüzü gölgelendiricimizin tepe rengi (_PgZenith).
+        static readonly Color ClearZenith = new Color(0.20f, 0.42f, 0.80f);
+        static readonly Color StormZenith = new Color(0.40f, 0.43f, 0.48f);
 
         GameObject _sunDisc;
         Material _sunDiscMat;
@@ -478,6 +504,7 @@ namespace ParaglidingSim
             // Kapalı havada pus grileşir ve kararır; güneş ışığı bulut örtüsünden süzülerek zayıflar.
             haze = Color.Lerp(haze, new Color(0.56f, 0.59f, 0.64f) * Mathf.Lerp(0.35f, 1f, dayK), 0.85f * over);
             Shader.SetGlobalColor("_PgHaze", haze);
+            Shader.SetGlobalColor("_PgZenith", Color.Lerp(ClearZenith, StormZenith, 0.9f * over) * Mathf.Lerp(0.10f, 1f, dayK));
             Shader.SetGlobalFloat("_PgSunLight", Mathf.Lerp(0.15f, 1f, dayK) * (1f - 0.60f * over));
             Shader.SetGlobalFloat("_PgCloudCover", over);
             if (_sky != null && _sky.HasProperty("_GroundColor")) _sky.SetColor("_GroundColor", haze);
@@ -541,13 +568,19 @@ namespace ParaglidingSim
         ///     kenarı) kopar. Termiğin kaynağı bu tetik noktasıdır; gücü toplayıcıya bağlıdır.
         /// Seçim açılıştaki rüzgâr yönüne göre yapılır.
         /// </summary>
-        void BuildThermals()
+        void BuildThermals(bool live)
         {
-            AirModel.Thermals.Clear();
+            // live: uçuş sırasında güneş ilerlediği için yeniden seçim. Adaylar aynı noktalardır (aynı tohum); yalnızca
+            // güneşlenmeleri, dolayısıyla puanları değişir. Sonuç eldeki termiklerle yumuşakça birleştirilir.
+            if (!live) AirModel.Thermals.Clear();
+            List<Thermal> picked = new List<Thermal>();
             System.Random rng = new System.Random(4217);
             float half = SimEnvironment.TerrainSize * 0.5f - 500f;
             float sinEl;
-            Vector3 sun = AirModel.SunDirection(14f, out sinEl);   // öğleden sonra güneşi
+            // Kaynaklar simülasyonun o anki saatindeki güneşe göre seçilir (açılışta 13:00 = güneş tam güneyde, en
+            // yüksekte). Eskiden saatten bağımsız, sabit 14:00 güneşi kullanılıyordu. Saat sonradan değişirse yerler
+            // yeniden seçilmez; her termiğin gücü yamacının o anki güneşi ne kadar dik aldığına göre değişir (Update).
+            Vector3 sun = AirModel.SunDirection(Mathf.Clamp(AirModel.TimeOfDay, 9f, 17f), out sinEl);
             Vector3 wind = AirModel.WindDir;
             float windK = Mathf.Clamp01(AirModel.WindKmh / 20f);
             const int candidates = 1400;
@@ -618,13 +651,13 @@ namespace ParaglidingSim
             const int maxThermals = 46;
             float best = list[order[0]].z, worst = list[order[Mathf.Min(list.Count - 1, 400)]].z;
             float selIns = 0f, selDry = 0f, selShelter = 0f, selTrig = 0f;
-            for (int i = 0; i < list.Count && AirModel.Thermals.Count < maxThermals; i++)
+            for (int i = 0; i < list.Count && picked.Count < maxThermals; i++)
             {
                 Vector4 c = list[order[i]];
                 bool ok = true;
-                for (int j = 0; j < AirModel.Thermals.Count; j++)
+                for (int j = 0; j < picked.Count; j++)
                 {
-                    Vector3 s = AirModel.Thermals[j].source;
+                    Vector3 s = picked[j].source;
                     float dx = s.x - c.x, dz = s.z - c.y;
                     if (dx * dx + dz * dz < minSpacing * minSpacing) { ok = false; break; }
                 }
@@ -641,19 +674,105 @@ namespace ParaglidingSim
                 t.activity = 1f;
                 t.normal = normals[order[i]];
                 t.seed = (float)rng.NextDouble() * 100f;
-                AirModel.Thermals.Add(t);
+                picked.Add(t);
                 Vector4 inf = info[order[i]];
                 selIns += inf.x; selDry += inf.y; selShelter += inf.z; selTrig += inf.w;
             }
-            int nSel = Mathf.Max(1, AirModel.Thermals.Count);
+            int nSel = Mathf.Max(1, picked.Count);
             // Denetim özeti: seçilen kaynakların, rastgele arazi noktalarının ortalamasına göre nerede durduğu.
-            SourceReport = L.T("Termik kaynakları: ") + AirModel.Thermals.Count + " / " + candidates + L.T(" aday")
+            SourceReport = L.T("Termik kaynakları: ") + picked.Count + " / " + candidates + L.T(" aday")
                            + L.T(" | güneşlenme ") + (selIns / nSel).ToString("F2") + L.T(" (arazi ort. ") + (sumIns / candidates).ToString("F2") + ")"
                            + L.T(" | kuruluk ") + (selDry / nSel).ToString("F2") + L.T(" (arazi ort. ") + (sumDry / candidates).ToString("F2") + ")"
                            + L.T(" | korunma ") + (selShelter / nSel).ToString("F2")
                            + L.T(" | tetik ") + (selTrig / nSel).ToString("F2")
-                           + L.T(" | arazi orman ort. ") + (sumForest / candidates).ToString("F2");
+                           + L.T(" | arazi orman ort. ") + (sumForest / candidates).ToString("F2")
+                           + (SimEnvironment.RealLandCover ? " | yuzey: uydu goruntusu" : " | yuzey: uretilmis kurallar")
+                           + " | gunes saati " + Mathf.Clamp(AirModel.TimeOfDay, 9f, 17f).ToString("F1");
             Debug.Log(SourceReport);
+            if (live) MergeThermals(picked);
+            else AirModel.Thermals.AddRange(picked);
+            _selHour = AirModel.TimeOfDay;
+        }
+
+        /// <summary>Kaynakların en son seçildiği saat; güneş 15 dakika ilerleyince yeniden seçilir.</summary>
+        float _selHour = -99f;
+
+        /// <summary>
+        /// Yeni seçimi eldeki termiklerle birleştirir. Yeri (200 m içinde) aynı kalan termik yerinde kalır, gücü yeni
+        /// güneşlenmeye yaklaşır. Artık seçilmeyen termik söner ve boşta kalan yeni bir kaynağa taşınır; fazladan
+        /// kaynak varsa yeni termik doğar. Hiçbir termik çalışırken yer değiştirmez.
+        /// </summary>
+        void MergeThermals(List<Thermal> picked)
+        {
+            List<Thermal> cur = AirModel.Thermals;
+            bool[] used = new bool[picked.Count];
+            List<Thermal> free = new List<Thermal>();
+            for (int i = 0; i < cur.Count; i++)
+            {
+                Thermal t = cur[i];
+                Vector3 at = t.hasNext ? t.nextSource : t.source;
+                int best = -1;
+                float bestD = 200f * 200f;
+                for (int j = 0; j < picked.Count; j++)
+                {
+                    if (used[j]) continue;
+                    float dx = picked[j].source.x - at.x, dz = picked[j].source.z - at.z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 < bestD) { bestD = d2; best = j; }
+                }
+                if (best >= 0)
+                {
+                    used[best] = true;
+                    if (t.hasNext) t.nextStrength = picked[best].strength;
+                    else
+                    {
+                        t.strength = Mathf.Lerp(t.strength, picked[best].strength, 0.5f);
+                        t.normal = picked[best].normal;
+                        t.retiring = false;
+                    }
+                }
+                else if (!t.pinned) free.Add(t);
+            }
+            int f = 0;
+            System.Random rng = new System.Random(7001 + cur.Count);
+            for (int j = 0; j < picked.Count; j++)
+            {
+                if (used[j]) continue;
+                Thermal src = picked[j];
+                if (f < free.Count)
+                {
+                    Thermal t = free[f++];
+                    t.retiring = true;
+                    t.hasNext = true;
+                    t.nextSource = src.source;
+                    t.nextNormal = src.normal;
+                    t.nextStrength = src.strength;
+                    t.nextRadius = src.radius;
+                }
+                else
+                {
+                    // Yeni termik: sıfırdan doğar, bulutu zamanla gelişir.
+                    src.fade = 0f;
+                    src.cloudAmount = 0f;
+                    AttachCloud(src, rng);
+                    cur.Add(src);
+                }
+            }
+            for (; f < free.Count; f++)
+            {
+                free[f].retiring = true;
+                free[f].hasNext = false;
+            }
+        }
+
+        void AttachCloud(Thermal t, System.Random rng)
+        {
+            // Bulutun genişliği termiğin tepedeki genişliğiyle, yüksekliği gücüyle orantılıdır.
+            float q = Mathf.InverseLerp(2.2f, 5.6f, t.strength);
+            t.cloudSize = Mathf.Min(1500f, t.radius * Mathf.Lerp(5.0f, 7.5f, q));
+            t.cloudHeight = Mathf.Lerp(150f, 420f, q);
+            t.cloud = NewCloud(rng, t.cloudSize, t.cloudHeight);
+            t.cloudRenderer = t.cloud.GetComponent<Renderer>();
         }
 
         /// <summary>Son termik kaynağı seçiminin özeti (Player.log'a da yazılır).</summary>
@@ -904,12 +1023,7 @@ namespace ParaglidingSim
             for (int i = 0; i < AirModel.Thermals.Count; i++)
             {
                 Thermal t = AirModel.Thermals[i];
-                // Bulutun genişliği termiğin tepedeki genişliğiyle, yüksekliği gücüyle orantılıdır.
-                float q = Mathf.InverseLerp(2.2f, 5.6f, t.strength);
-                t.cloudSize = Mathf.Min(1500f, t.radius * Mathf.Lerp(5.0f, 7.5f, q));
-                t.cloudHeight = Mathf.Lerp(150f, 420f, q);
-                t.cloud = NewCloud(rng, t.cloudSize, t.cloudHeight);
-                t.cloudRenderer = t.cloud.GetComponent<Renderer>();
+                AttachCloud(t, rng);
                 t.cloudAmount = 0.6f;
             }
             // Arazinin üstüne serpiştirilmiş küçük güzel hava kümülüsleri: termiğe bağlı değildir, rüzgârla
@@ -1044,6 +1158,8 @@ namespace ParaglidingSim
             AirModel.TimeOfDay += Time.deltaTime / 3600f;
             if (AirModel.TimeOfDay >= 24f) AirModel.TimeOfDay -= 24f;
             UpdateSun(false);
+            // Güneş ilerledikçe (ya da saat sürgüsü oynatılınca) termik kaynakları o anki güneşe göre yeniden seçilir.
+            if (Mathf.Abs(AirModel.TimeOfDay - _selHour) >= 0.25f) BuildThermals(true);
 
             _rebuildTimer -= Time.deltaTime;
             bool windChanged = _rebuildTimer <= 0f
@@ -1065,7 +1181,19 @@ namespace ParaglidingSim
                 // O anki güneş açısı: güneşi dik alan yamaç güçlü, gölgede kalan zayıf termik verir
                 // (sabah doğu, öğleden sonra batı yamaçları çalışır).
                 float sunK = Mathf.Lerp(0.35f, 1.10f, Mathf.Clamp01(Vector3.Dot(t.normal, sunNow) / 0.95f));
-                t.activity = t.pinned ? 1f : Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((cyc - 0.12f) / 0.30f)) * sunK;
+                // Yer değiştirme: sönen termik bulutu da dağılınca yeni kaynağına taşınır ve orada yeniden güçlenir.
+                t.fade = Mathf.MoveTowards(t.fade, t.retiring ? 0f : 1f, Time.deltaTime / 45f);
+                if (t.retiring && t.hasNext && t.fade <= 0f && t.cloudAmount < 0.06f)
+                {
+                    t.source = t.nextSource;
+                    t.normal = t.nextNormal;
+                    t.strength = t.nextStrength;
+                    t.radius = t.nextRadius;
+                    t.hasNext = false;
+                    t.retiring = false;
+                    BuildColumn(t);
+                }
+                t.activity = (t.pinned ? 1f : Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((cyc - 0.12f) / 0.30f)) * sunK) * t.fade;
                 if (windChanged || t.column == null) BuildColumn(t);
                 float vis = t.activity * solar;
                 bool show = AirModel.ShowThermals && vis > 0.04f;

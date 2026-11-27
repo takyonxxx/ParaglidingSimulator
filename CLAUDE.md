@@ -52,10 +52,10 @@ Kullanıcıya dönük özet `README.md` içindedir.
 | `ReserveChute.cs`, `DustPuff.cs`, `OrbitCamera.cs`, `WingColorScheme.cs`, `CreditSplash.cs` | Yedek paraşüt, iniş tozu, kamera, renkler, açılış yazısı |
 
 Gölgelendiriciler `Assets/Resources/Paraglider/` içindedir (Resources sayesinde derlemeye girer; desteklenmezse
-kod eski malzemeye düşer): `TerrainHaze`, `Water`, `SoftCloud`, `SunDisc`. `AirGlow.mat` saydam ışıksız malzemedir
+kod eski malzemeye düşer): `TerrainHaze`, `Water`, `SoftCloud`, `SunDisc`, `Sky`. `AirGlow.mat` saydam ışıksız malzemedir
 (çalışma anında saydamlık anahtarı açmak derlenmiş oyunda işe yaramaz, bu yüzden hazır varlık).
 Ortak gölgelendirici değerleri betikten gelir: `_PgSunDir`, `_PgSunLight`, `_PgHaze`, `_PgCloudOffset`,
-`_PgCloudShadow`, `_PgCloudCover`.
+`_PgCloudShadow`, `_PgCloudCover`, `_PgZenith`.
 
 ## Dünya: Ölüdeniz – Babadağ
 
@@ -77,6 +77,81 @@ Ortak gölgelendirici değerleri betikten gelir: `_PgSunDir`, `_PgSunLight`, `_P
 - Arazi dokusu satırları `Parallel.For` ile hesaplanır (açılış süresi); olmazsa sıraya düşer.
 - `SimEnvironment` içindeki göl / baraj kodu (`PickLakes`, `BuildWater`, `ApplyLakes`) artık çalışmaz
   (`PickLakes` hemen döner); temizlenebilir.
+
+## Ufuk, uzak kara / deniz, uydu dokusu (27 Kasım 2026 oturumu)
+
+- Kullanıcının şikâyeti: uzakta kara ve deniz parçaları karışıyor; ufukta yeşilimsi sis var.
+- Gök artık kendi gölgelendiricimizdir (`Sky`): tepe `_PgZenith`, ufuk ve ufuk altı tam olarak `_PgHaze`.
+  Arazi ve deniz pusu 14 km'den sonra hızla artıp 40 km'de tam pus rengine varır. `Sky` yüklenemezse
+  `Atmosphere` eski hazır gökyüzüne düşer.
+- Deniz ile kara artık üst üste çizilmez: arazi ve etek, bütün köşeleri su altında (< -1 m) olan kareleri
+  çizmez; dış deniz etekle aynı halkalı ağı kullanır (`SkirtRings`, `SkirtPerSide`, `SkirtScale`, `SkirtEdge`)
+  ve bütün köşeleri karada olan kareleri çizmez. `Water` gölgelendiricisindeki `Offset 1, 1` kaldırıldı
+  (sıyırma açısında uzak denizi dibin arkasına itiyordu). Harita dışında deniz dibi hızla derinleşir.
+  Yakın kesme düzlemi 0.5 m.
+- **Yüzey nesneleri kapalı** (`SimEnvironment.SurfaceObjects = false`): binalar, oteller, yollar, ağaçlar,
+  kayalar, antenler, teleferik ve kalkış tesisi çizilmez; kullanıcı yüzeyde yalnızca uydu görüntüsü istiyor.
+  Kod duruyor (`BuildSettlements`, `BuildCableCar`); aşağıdaki "1700 m kalkış alanı" bölümü artık yalnızca
+  bayrak açılırsa geçerli.
+- **Gerçek veri oyun çalışırken iner** (`SatelliteTiles.cs`; kullanıcı kendi GCS uygulamasında da Esri'yi böyle
+  kullanıyor ve bunu istedi). Üç iş, sırayla:
+  1. harita dışının (+-52 km) yükseklikleri: AWS Terrain Tiles zoom 11 -> 1041 x 1041 ızgara (100 m);
+     `SimEnvironment.SetFarDem` eteği ve dış denizi yeniden kurar, `RawHeightAndGully` harita dışında bunu
+     örnekler (kenarda 500 m yumuşak geçiş). Veri yokken eski üretilmiş tepeler çalışır.
+  2. harita dışının görüntüsü: Esri zoom 12 -> tek 4096 doku (`SetFarTexture`, etek UV'si +-FarHalf karesi).
+  3. haritanın görüntüsü: Esri zoom 17 (2500 karo, ~0,96 m/piksel). Arazi 4 x 4 parçadır (`TerrainChunks`,
+     `TerrainMats`), her parçaya 4096 DXT1 doku; pist ve Ölüdeniz iniş alanını içeren parçalar
+     (`DetailSpots`) zoom 18 ve 8192 doku ile iner. Karolar çift doğrusal ara değerle yerleştirilir ve yüksek
+     kaliteli sıkıştırılır (kullanıcı ilk sürümde "kare kare kutucuklar" gördü: en yakın komşu + hızlı DXT).
+     Normaller ızgaradan hesaplanır (parça sınırında dikiş olmasın).
+  Hepsi `Application.persistentDataPath/Satellite` altında durur; **depoya konmaz** (Esri karoların yeniden
+  dağıtılmasına izin vermiyor). Sonraki açılışta önbellekten okunur. Sol altta ilerleme ve kaynak yazısı var.
+  Harita içi yükseklik zaten gerçek veridir (30 m); daha ince açık veri bilmiyorum.
+  `Tools/sat_game.py` ve `Resources/OludenizSat.bytes` yolu artık kullanılmıyor (betik silinebilir).
+  Bu tur **derlenmedi ve oyunda görülmedi**.
+- Bu oturum Linux sanal makinesinde çalıştı, Unity'nin Roslyn derleyicisine erişim yoktu. İlk tur (gök, pus,
+  deniz / etek) kullanıcıda derlendi ve "uzaktaki kısımlar düzgün" onayını aldı; `SatelliteTiles.cs` de derlendi ve çalıştı (uydu dokusu ekran
+  görüntüsünde göründü). Uçuş modeli düzeltmeleri **derlenmedi**, elle gözden geçirildi.
+
+## Uçuş modeli: Enzo 3 belgelerinden düzeltmeler (27 Kasım 2026)
+
+Kullanıcı Ozone'un Enzo 3 belge paketini verdi (kılavuz v1.1, CCC hat / kolon tabloları, beden başına hat
+kontrol tabloları, hat mukavemetleri). **Pakette hız, polar ya da fren yolu verisi yok**; polar hâlâ varsayım.
+Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hiçbiri oyunda sınanmadı):
+
+- Asılma boyu bedene göre: `lineM = ArcTopHeightXXS x ölçek` (XXS 7,42 ... XL 8,76 m). Yatış sarkacının
+  frekansı `sqrt(g / lineM)`, kanopinin hava örnekleme yüksekliği ve uç örnekleri (izdüşüm açıklığının yarısı).
+- Hızlandırıcı: yarım bara kadar süzülüş kaybının yalnızca %12'si (kılavuz: "belirgin biçimde bozulmaz").
+- Kapanmış kanat daha az frenle stola girer (stol freni %80 -> %58).
+- B tutamakları iki yandan dibe çekilirse tam stol (kılavuz: B-stol yapılamaz, sert çekiş tam stoldur).
+- Paraşütal stol (`_para`, `Parachutal`): stoldayken fren %20-45 arasında tutulursa kanat tepede kalır ama
+  uçmaz (ileri ~1 m/s, düşüş ~5 m/s). Çıkış: fren `StallReleaseBrake` (%20) altına ya da hızlandırıcı > %30.
+  Eskiden %45'in altı doğrudan çıkıştı. **Eşik tahmin; kullanıcının pilot olarak onayı gerekiyor.**
+- Spiral: derinleşme yavaş başlar, kendini besler ("spirale düşmeden önce neredeyse 360° döner"); çok derin
+  spiral (> %90, düşüş > 14 m/s) girdi bırakılınca çözülmez, karşı girdi ister.
+- Yapılmayan: kuvvet tabanlı (dilimli kanat, iki kütle) model; kulaklar (big ears); kravat; önden kapanmada
+  15-20 cm frenle hızlı toparlama ve kapanan tarafı pompalama (WingManeuvers'a bakılmadı).
+
+## Termik denetimi, küçük harita, denize git (27 Kasım 2026)
+
+- Kullanıcı sordu: termikler gerçekten arazi biçimine ve 13:00 güneşine göre mi oluşuyor? Denetim sonucu:
+  arazi biçimi evet (gerçek yükseklikten eğim / güneşlenme, sırt-çukur, rüzgâr altı, tetik araması; deniz
+  elenir). Güneş: kaynak seçimi sabit 14:00 güneşiyle yapılıyordu -> artık o anki saat (açılışta 13:00 = güneş
+  öğlesi); güneş modelinin enlemi 38° idi -> 36,54°. Yüzey örtüsü (kuruluk / orman) üretilmiş gürültüydü ->
+  uydu görüntüsü indiyse zoom 12 karolarının renginden okunur (`SimEnvironment.Cover`, `RealLandCover`,
+  `SatelliteTiles.ReadLandCover`); kaba renk sınıflaması, yamaç gölgesi ormana kayabilir. İlk açılışta
+  (görüntü inmeden) eski kural çalışır; termikler oturum içinde yeniden seçilmez. Özet `Player.log` içinde
+  "Termik kaynakları: ..." satırında.
+- "Simülatörü başlat" saati `AirModel.StartHour` değerine alır (ayarlar panelinde "Başlangıç saati", varsayılan
+  13:00); mevsim temmuz ortasıdır (`DeclinationDeg` 21,5°). Saat gerçek hızda akar. Güneş 15 dakika
+  ilerleyince (ya da saat sürgüsü oynayınca) `BuildThermals(true)` kaynakları o anki güneşle yeniden seçer;
+  `MergeThermals` yerinde kalanı korur, seçilmeyeni söndürüp (45 s + bulutun dağılması) yeni kaynağa taşır
+  (`Thermal.fade / retiring / hasNext`). Hiçbir termik çalışırken yer değiştirmez.
+- `MiniMap.cs`: panelde "Harita" düğmesi; sağda 300 px, kuzey yukarı, uzak uydu dokusundan 12 x 12 km,
+  paraşüt oku, altında enlem / boylam ve irtifa.
+- "Denize git (Belcekız)": `SimEnvironment.SeaOffBelcekiz` kumsala (36.5497 K, 29.1245 D; koordinat bellekten,
+  doğrulanmadı) en yakın kıyıyı yükseklik verisinden bulur, 200 m açığa, 1000 m irtifaya, kıyıya dönük koyar.
+- Derlenmedi, oyunda görülmedi.
 
 ## 1700 m kalkış alanı (kullanıcının fotoğraflarından)
 

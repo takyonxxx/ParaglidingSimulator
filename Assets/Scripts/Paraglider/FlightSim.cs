@@ -73,6 +73,15 @@ namespace ParaglidingSim
         float _sinceStallExit = 99f;   // son stol çıkışından beri geçen süre (s)
         float _stallEntryT = 99f;      // stola girişten beri geçen süre (s)
         float _backfly;                // 0..1: kontrollü geri uçuş
+        float _para;                   // 0..1: paraşütal stol (derin stol): kanat tepede açık görünür ama uçmaz
+        /// <summary>0..1: paraşütal (derin) stol. Çıkış: elleri tamamen kaldır ya da hızlandırıcıya bas.</summary>
+        public float Parachutal { get { return _para; } }
+        /// <summary>
+        /// Stoldan çıkış için frenin inmesi gereken düzey. Kılavuz: "birkaç santim fren bile kanadı stolda tutar;
+        /// normal uçuşa dönmek için frenleri her zaman tamamen bırak". Bu düzey ile geri uçuş bölgesi (%45)
+        /// arasında tutulan fren kanadı paraşütal stolda bırakır. Değerin kendisi tahmindir.
+        /// </summary>
+        public const float StallReleaseBrake = 0.20f;
         float _yawKick;                // stol çıkışında düzensiz dolmadan gelen sapma hızı (derece/s)
         bool _exitWasBackfly;
         /// <summary>0..1: stolda kanadın doldurulup dengelendiği geri uçuş (backfly) durumu.</summary>
@@ -525,6 +534,9 @@ namespace ParaglidingSim
             }
             Landed = false;
             running = true;
+            // Her uçuş ayarlardaki başlangıç saatinde başlar (varsayılan 13:00, temmuz); saat gerçek hızda akar ve
+            // termikler güneşi izler.
+            AirModel.TimeOfDay = AirModel.StartHour;
             RepackReserve();
             _speed = TrimSpeedKmh / 3.6f;
             if (_man != null)
@@ -550,6 +562,7 @@ namespace ParaglidingSim
             _spinExitKick = 0f;
             _stallExitKick = 0f;
             _backfly = 0f;
+            _para = 0f;
             _stallEntryT = 99f;
             _airPitch = 0f;
             _windInit = false;
@@ -601,13 +614,27 @@ namespace ParaglidingSim
             float right = Mathf.Clamp01(_wing.rightBrake) * bScale;
             float both = Mathf.Min(left, right);
             float bar = Mathf.Clamp01(_wing.speedBar);
+            // Kılavuz: "B hatlarını sertçe çekmek tam stolla sonuçlanır" (Enzo 3'te B-stol yapılamaz). Küçük B girdisi
+            // hücum açısını az değiştirir (yukarıdaki ölçek), ama iki tutamak birden dibe çekilirse kanat stola girer.
+            float rawBoth = Mathf.Min(Mathf.Clamp01(_wing.leftBrake), Mathf.Clamp01(_wing.rightBrake));
+            bool bMode = _wing.BHandleMode > 0.5f;
+            bool bFirm = bMode && rawBoth > 0.85f;          // stola sokan sert çekiş
+            bool bHeld = bMode && rawBoth > 0.50f;          // stolu sürdüren çekiş
+            // Asılma boyu (karabinadan kanopiye, kolon dahil): CCC hat tablosundan, bedenle ölçeklenir
+            // (XXS 7,42 m ... M 8,26 m ... XL 8,76 m). Sarkaç frekansı ve kanopinin hava örnekleme yüksekliği buna bağlıdır.
+            Enzo3SizeSpec spec = Enzo3Data.Get(_wing.size);
+            float lineM = Enzo3Data.ArcTopHeightXXS * spec.scaleRatio;
 
             // --- Polar ---
             float load = Mathf.Sqrt(Mathf.Max(40f, _wing.flightWeightKg)
                                     / Mathf.Max(40f, ParagliderWing.OptimumWeightKg(_wing.size)));
             float vTrim = TrimSpeedKmh / 3.6f;
             float vBar = Mathf.Lerp(vTrim, TopSpeedKmh / 3.6f, bar);
-            float glideBar = Mathf.Lerp(TrimGlide, TopGlide, Mathf.Pow(bar, 1.3f));
+            // Kılavuz: "yarım hızlandırıcıya kadar süzülüş açısı ve kararlılık belirgin biçimde bozulmaz". Kaybın
+            // yalnızca %12'si ilk yarıdadır, gerisi ikinci yarıda gelir (oranlar tahmin; Ozone polar yayımlamıyor).
+            float glideLoss = bar < 0.5f ? 0.12f * (bar / 0.5f)
+                : Mathf.Lerp(0.12f, 1f, Mathf.Pow((bar - 0.5f) / 0.5f, 1.4f));
+            float glideBar = Mathf.Lerp(TrimGlide, TopGlide, glideLoss);
             float sink = vBar / glideBar;
             // Simetrik fren: yavaşlar; az frende çöküş hafif azalır, çok frende hızla artar.
             float vBrake = Mathf.Lerp(vBar, MinSpeedKmh / 3.6f, Mathf.Pow(both, 0.8f));
@@ -650,11 +677,16 @@ namespace ParaglidingSim
                 // Stol frenle değil hızla gelir: derin fren kanadı önce yavaşlatır, akım ancak hız stol hızına
                 // inince kopar. Hızlı uçarken freni dibe çekmek bu yüzden daha uzun sürer; zaten asgari
                 // hızda uçan kanat biraz daha frenle hemen kopar.
-                if (both > 0.8f)
+                // Kılavuz: "kapanmış kanat fiilen daha küçük bir kanattır; kanat yükü ve stol hızı artar, normalden
+                // daha az frenle stola / spine girer". Kapanma oranına göre stol freni %80'den %58'e kadar iner.
+                float shut = Mathf.Clamp01(Mathf.Max(cs.frontal, Mathf.Max(cs.collapseLeft, cs.collapseRight)));
+                float stallAt = 0.80f - 0.22f * shut;
+                if (both > stallAt)
                 {
                     float slowK = Mathf.Clamp01((0.80f - _speed / (vTrim * load)) / 0.16f);
-                    _stallTimer += Mathf.Lerp(0.18f, 0.68f, (both - 0.8f) / 0.2f) * Mathf.Lerp(0.45f, 1.6f, slowK) * dt;
+                    _stallTimer += Mathf.Lerp(0.18f, 0.68f, (both - stallAt) / 0.2f) * Mathf.Lerp(0.45f, 1.6f, slowK) * dt;
                 }
+                else if (bFirm) _stallTimer += 0.70f * dt;                 // B tutamakları dipte: ~1,5 s'de stol
                 else _stallTimer = Mathf.Max(0f, _stallTimer - 0.8f * dt);
                 if (_stallTimer >= 1f)
                 {
@@ -667,7 +699,7 @@ namespace ParaglidingSim
                     }
                 }
             }
-            else if (_stalled && both < 0.45f && _forcedStallT <= 0f)
+            else if (_stalled && !bHeld && (both < StallReleaseBrake || (bar > 0.30f && both < 0.45f)) && _forcedStallT <= 0f)
             {
                 // Frenler bırakıldı: kanat yeniden uçmaya başlar ve sertçe öne atılır. Pilot atılmayı
                 // simetrik frenle yakalamazsa kanat pilotun önüne dalar ve hücum kenarı kapanır.
@@ -679,7 +711,8 @@ namespace ParaglidingSim
                 float pitchAtRelease = _man != null ? _man.PitchDeg : 0f;
                 float behind = Mathf.Clamp(0.85f + (-pitchAtRelease - 10f) / 45f, 0.6f, 1.35f);
                 _exitWasBackfly = _backfly > 0.6f;
-                _stallExitKick = (_exitWasBackfly ? 0.45f : 1f) * behind;
+                // Paraşütal stoldan çıkışta kanat zaten pilotun üstündedir: atılma küçüktür.
+                _stallExitKick = (_exitWasBackfly ? 0.45f : 1f) * behind * Mathf.Lerp(1f, 0.45f, _para);
                 // İki yarı aynı anda dolmaz: önce dolan yarı öne geçer, kanat o yöne doğru yatıp sapar.
                 // Geri uçuştan temiz çıkışta bu düzensizlik küçüktür.
                 float uneven = (_exitWasBackfly ? 0.35f : 1f) * behind;
@@ -704,12 +737,19 @@ namespace ParaglidingSim
                 // Geri uçuş (backfly): stoldayken eller biraz kaldırılırsa (fren %45-75) kanat açıklığı boyunca
                 // yeniden dolar, pilotun üstünde durur ve düzgünce geriye uçar; düşüş azalır, çırpınma diner.
                 // Kontrollü çıkışın hazırlık evresidir.
-                vTarget = Mathf.Lerp(vTarget, Mathf.Lerp(StallBackSpeedMs, -3.2f, _backfly), _stall);
-                sink = Mathf.Lerp(sink, Mathf.Lerp(8.8f, 6.0f, _backfly) * load, _stall);
+                // Paraşütal (derin) stol: kanat tepede ve açık görünür ama uçmaz; ileri hız neredeyse yoktur, kanat
+                // dikine iner (kılavuz: "düzgün toparlamış gibi görünür ama tam ileri hareket olmadan dikine inmeyi sürdürür").
+                float stallV = Mathf.Lerp(Mathf.Lerp(StallBackSpeedMs, -3.2f, _backfly), 1.2f, _para);
+                float stallSink = Mathf.Lerp(Mathf.Lerp(8.8f, 6.0f, _backfly), 5.2f, _para);
+                vTarget = Mathf.Lerp(vTarget, stallV, _stall);
+                sink = Mathf.Lerp(sink, stallSink * load, _stall);
             }
             if (_stalled) _stallEntryT += dt;
             bool backflyZone = _stalled && _forcedStallT <= 0f && both >= 0.45f && both < 0.75f && _stallEntryT > 1.2f;
             _backfly = Mathf.MoveTowards(_backfly, backflyZone ? 1f : 0f, (backflyZone ? 0.9f : 2.5f) * dt);
+            // Stoldayken frenler geri uçuş bölgesinin altına indirilip tamamen bırakılmazsa: paraşütal stol.
+            bool paraZone = _stalled && !bHeld && _forcedStallT <= 0f && both < 0.45f && _stallEntryT > 1.2f;
+            _para = Mathf.MoveTowards(_para, paraZone ? 1f : 0f, (paraZone ? 0.8f : 2.5f) * dt);
 
             // --- Tek taraflı stol / negatif dönüş (spin) ---
             // Mekanizma: bir yarıya, o yarının hızına göre fazla fren verilirse hücum açısı kritik açıyı aşar,
@@ -820,11 +860,12 @@ namespace ParaglidingSim
             // --- Hava kütlesi: rüzgâr, termik, yamaç yükselmesi, lee çöküşü, türbülans ---
             // Kanopi pilotun ~7 m üstündedir; iki kanat ucu ayrı ayrı örneklenir (bir uç termikteyse
             // o taraf kalkar ve kanat termikten dışarı yatmak ister).
-            Vector3 canopyPos = transform.position + Vector3.up * 7f;
+            Vector3 canopyPos = transform.position + Vector3.up * lineM;
             AirSample air = AirModel.Sample(canopyPos);
             Vector3 spanDir = Quaternion.Euler(0f, transform.eulerAngles.y, 0f) * Vector3.right;
-            float liftRight = AirModel.Sample(canopyPos + spanDir * 5.5f).lift;
-            float liftLeft = AirModel.Sample(canopyPos - spanDir * 5.5f).lift;
+            float tipM = 0.5f * spec.projectedSpanM;                       // izdüşüm açıklığının yarısı (XXS 4,7 ... XL 5,55 m)
+            float liftRight = AirModel.Sample(canopyPos + spanDir * tipM).lift;
+            float liftLeft = AirModel.Sample(canopyPos - spanDir * tipM).lift;
             float tn = Time.time;
             float gustRoll = 2f * Mathf.PerlinNoise(tn * 1.7f, 3.3f) - 1f;
             float gustPitch = 2f * Mathf.PerlinNoise(tn * 1.3f, 27.1f) - 1f;
@@ -886,7 +927,8 @@ namespace ParaglidingSim
             // Sarkaç: kanat yavaşlarken pilot ileri savrulur (kanat geride kalır), hızlanırken kanat öne atılır.
             if (_man != null)
             {
-                _man.manualStall = Mathf.Max(_stall * Mathf.Lerp(1f, 0.50f, _backfly), 0.55f * _spin, 0.20f * SpinWarning);
+                _man.manualStall = Mathf.Max(_stall * Mathf.Lerp(1f, 0.50f, _backfly) * Mathf.Lerp(1f, 0.30f, _para),
+                                             0.55f * _spin, 0.20f * SpinWarning);
                 // Kapanmanın şiddeti dinamik basınçla (hızın karesi) artar: hızlandırıcıda kapanma serttir.
                 _man.difficulty = AirModel.Difficulty;
                 _man.energy = Mathf.Clamp(Mathf.Pow(_speed / (vTrim * load), 2f) * (1f + 0.35f * bar), 0.7f, 1.9f);
@@ -894,9 +936,9 @@ namespace ParaglidingSim
                                               // Stol: akım koptuğu an kanat frenlenir, pilot ataletle öne savrulur
                                               // (kanat sertçe arkaya düşer); sonra pilot altına sallanır ve kanat
                                               // arkada asılı kalır. Geri uçuşta kanat pilotun üstüne yaklaşır.
-                                              - (Mathf.Lerp(30f, 9f, _backfly) + 30f * Mathf.Exp(-_stallEntryT / 0.55f)) * _stall
+                                              - (Mathf.Lerp(30f, 9f, _backfly) * Mathf.Lerp(1f, 0.25f, _para) + 30f * Mathf.Exp(-_stallEntryT / 0.55f)) * _stall
                                               // Derin stolda kanat pilotun üstünde öne-arkaya sallanır (yunuslama salınımı).
-                                              - 6f * Mathf.Sin(_stallEntryT * 1.7f) * _stall * (1f - _backfly)
+                                              - 6f * Mathf.Sin(_stallEntryT * 1.7f) * _stall * (1f - _backfly) * (1f - _para)
                                               - 10f * _spin
                                               + 40f * _spinExitKick * (1f - _spin)   // spin çıkışında, akım yapışınca öne atılma
                                               + 48f * _stallExitKick * Mathf.Clamp01(1f - 1.6f * both)   // stol çıkışında sert öne atılma; simetrik fren keser
@@ -920,7 +962,13 @@ namespace ParaglidingSim
             // Spiral yalnızca güçlü ve tutulan girdiyle derinleşir; termik dönüşündeki orta girdi
             // (yatış 20-35°) sabit bir dönüş verir, kendiliğinden spirale dönmez.
             else if (hold > 0.58f && diffBrake > 0.35f && Mathf.Abs(_bank) > 22f && _stall < 0.1f)
-                _spiral = Mathf.Min(1f, _spiral + 0.14f * Mathf.InverseLerp(0.58f, 1f, hold) * dt);
+                // Kılavuz: "Enzo 3 spirale düşmeden önce neredeyse 360 derece döner". Derinleşme yavaş başlar
+                // (ilk tur normal bir dönüştür), sonra kendini besleyerek hızlanır; tam girdiyle toplam ~6,5 s.
+                _spiral = Mathf.Min(1f, _spiral + (0.03f + 0.42f * _spiral) * Mathf.InverseLerp(0.58f, 1f, hold) * dt);
+            // Kılavuz: "çok derin spiralde (düşüş > 14 m/s) kanat spiralde kararlı kalma eğilimi gösterebilir; her zaman
+            // karşı ağırlık ve dış frenle çıkarmaya hazır ol". Çok derin spiral girdi bırakılınca kendiliğinden çözülmez.
+            else if (_spiral > 0.90f && hold < 0.15f)
+                _spiral = Mathf.Max(0f, _spiral - 0.01f * dt);
             else
                 _spiral = Mathf.Max(0f, _spiral - (hold < 0.10f ? 0.30f : 0.12f) * dt);
             if (_spiral > 0.001f)
@@ -929,10 +977,11 @@ namespace ParaglidingSim
                 float deep = Mathf.SmoothStep(0f, 1f, _spiral);
                 bankTarget = dirSign * Mathf.Lerp(Mathf.Abs(bankTarget), 80f, deep);
             }
-            // Yatış bir sarkaçtır: pilot kanadın ~7.4 m altında asılıdır, doğal frekans sqrt(g/L) ≈ 1.15 rad/s
-            // (periyot ≈ 5.5 s). Sönüm düşüktür (0.45): sert dönüş girişinde kanat hedefi biraz aşar ve
-            // frenler bu ritimle sağ-sol verilirse salınım her seferinde büyür (rakkas / wingover).
-            float omega = 1.2f * Mathf.Sqrt(resp), zeta = 0.45f;
+            // Yatış bir sarkaçtır: pilot kanadın lineM kadar altında asılıdır, doğal frekans sqrt(g/L)
+            // (XXS 7,42 m: 1,15 rad/s, periyot 5,5 s; M 8,26 m: 1,09 rad/s, 5,8 s; XL 8,76 m: 1,06 rad/s, 5,9 s:
+            // büyük beden daha ağır yatar ve salınır). Sönüm düşüktür (0.45): sert dönüş girişinde kanat hedefi
+            // biraz aşar ve frenler bu ritimle sağ-sol verilirse salınım her seferinde büyür (rakkas / wingover).
+            float omega = 1.04f * Mathf.Sqrt(9.81f / lineM) * Mathf.Sqrt(resp), zeta = 0.45f;
             float acc = omega * omega * (bankTarget - _bank) - 2f * zeta * omega * _bankV;
             // Kanat uçları arasındaki kaldırma farkı kanadı kaldırmadan dışarı yatırır; türbülans sarsar.
             acc += (-7f * (liftRight - liftLeft) + 55f * air.turbulence * gustRoll + 9f * gustCross)

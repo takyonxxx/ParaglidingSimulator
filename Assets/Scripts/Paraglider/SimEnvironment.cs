@@ -83,6 +83,178 @@ namespace ParaglidingSim
         /// <summary>Harita kenarının dışında arazinin denize indiği kuşağın genişliği (m).</summary>
         public const float SkirtM = 46000f;
 
+        /// <summary>Etek ve dış deniz ağının halka sayısı ve bir kenardaki bölme sayısı (ikisi aynı ağı kullanır).</summary>
+        const int SkirtRings = 160, SkirtPerSide = 200;
+
+        /// <summary>Kodla üretilen yüzey nesneleri çizilsin mi (kapalı: yalnızca arazi ve uydu görüntüsü).</summary>
+        public static readonly bool SurfaceObjects = false;
+        /// <summary>Arazi bu kadar x bu kadar parçaya bölünür; her parçanın kendi uydu dokusu vardır.</summary>
+        public const int TerrainChunks = 4;
+        /// <summary>Parçaların malzemeleri: sıra = güneyden kuzeye satır x TerrainChunks + batıdan doğuya sütun.</summary>
+        public static Material[] TerrainMats;
+        /// <summary>Arazi dokusu gerçek uydu / hava fotoğrafından mı geliyor?</summary>
+        public static bool SatelliteLoaded;
+        /// <summary>Eteğin (harita dışının) merkezden kenarına uzaklığı (m).</summary>
+        public const float FarHalf = TerrainSize * 0.5f + SkirtM;
+
+        /// <summary>Harita dışını da kaplayan uydu görüntüsü (+-FarHalf karesi); henüz inmediyse null.</summary>
+        public static Texture2D FarTexture { get { return _farTex; } }
+        /// <summary>Kuruluk / orman gerçek uydu görüntüsünden mi okunuyor (yoksa üretilmiş kurallardan)?</summary>
+        public static bool RealLandCover { get { return _cover != null; } }
+
+        const int CoverN = 256;         // haritanın yüzey örtüsü ızgarası: 256 x 256 (hücre ~47 m)
+        static Color32[] _cover;
+
+        /// <summary>
+        /// Uydu görüntüsünün o noktadaki renginden yüzey örtüsü: koyu ve yeşilimsi = orman / maki (ısıyı buharlaşmaya
+        /// harcar), açık renkli = çıplak toprak, kaya, kuru ot, yerleşim (iyi ısınır). Kaba bir renk sınıflamasıdır:
+        /// fotoğraftaki yamaç gölgesi koyu göründüğü için ormana kayabilir. Görüntü yoksa ya da nokta harita dışındaysa false.
+        /// </summary>
+        static bool Cover(float x, float z, out float forest, out float dry)
+        {
+            forest = 0f;
+            dry = 0f;
+            if (_cover == null) return false;
+            float half = TerrainSize * 0.5f;
+            if (Mathf.Abs(x) >= half || Mathf.Abs(z) >= half) return false;
+            int i = Mathf.Clamp((int)((x + half) / TerrainSize * CoverN), 0, CoverN - 1);
+            int j = Mathf.Clamp((int)((z + half) / TerrainSize * CoverN), 0, CoverN - 1);
+            Color32 c = _cover[j * CoverN + i];
+            float r = c.r / 255f, g = c.g / 255f, b = c.b / 255f;
+            float lum = 0.30f * r + 0.59f * g + 0.11f * b;
+            float veg = g - 0.5f * (r + b);
+            forest = Step(0.42f, 0.27f, lum) * Step(-0.02f, 0.03f, veg);
+            dry = Step(0.40f, 0.60f, lum) * (1f - forest);
+            return true;
+        }
+
+        /// <summary>
+        /// Belcekız kumsalının (Ölüdeniz, 36.5497 K 29.1245 D) açığında, kıyıdan offshoreM metre uzaktaki deniz
+        /// noktası ve oradan kıyıya bakan yön. Kıyı, yükseklik verisinde kumsala en yakın deniz noktasıdır.
+        /// </summary>
+        public static void SeaOffBelcekiz(float offshoreM, out Vector3 point, out Vector3 toShore)
+        {
+            const float bx = -2281f, bz = 1078f;
+            bool baseIsSea = Height(bx, bz) < 0f;
+            float bestD = 1e9f;
+            Vector3 bestDir = new Vector3(-0.7071f, 0f, -0.7071f);
+            for (int a = 0; a < 360; a += 5)
+            {
+                float rad = a * Mathf.Deg2Rad;
+                Vector3 dir = new Vector3(Mathf.Sin(rad), 0f, Mathf.Cos(rad));
+                for (float d = 20f; d <= 1500f; d += 20f)
+                {
+                    bool sea = Height(bx + dir.x * d, bz + dir.z * d) < 0f;
+                    if (sea == baseIsSea) continue;
+                    if (d < bestD) { bestD = d; bestDir = dir; }
+                    break;
+                }
+            }
+            if (bestD > 1e8f) bestD = 300f;
+            // Nokta karadaysa en yakın denize doğru kıyıyı geçip açılır; denizdeyse en yakın karadan uzaklaşır.
+            float go = baseIsSea ? -Mathf.Max(0f, offshoreM - bestD) : bestD + offshoreM;
+            point = new Vector3(bx + bestDir.x * go, 0f, bz + bestDir.z * go);
+            toShore = baseIsSea ? bestDir : -bestDir;
+        }
+
+        static Material _skirtMat;
+        static Texture2D _skirtTex, _farTex;
+        static float[] _far;            // harita dışının gerçek yükseklikleri: _farN x _farN, +-FarHalf karesi
+        static int _farN;
+
+        static void UseFarDem(float[] grid, int n)
+        {
+            if (grid == null || n < 2 || grid.Length < n * n) return;
+            // Veride deniz 0 m düzdür: deniz yüzeyinin altına alınır ki deniz ağı çizilsin, etek çizilmesin.
+            for (int i = 0; i < n * n; i++) if (grid[i] < 0.6f) grid[i] = -12f;
+            _far = grid;
+            _farN = n;
+        }
+
+        /// <summary>Harita dışının gerçek yükseklik verisi geldi: etek ve dış deniz yeniden kurulur.</summary>
+        public static void SetFarDem(float[] grid, int n)
+        {
+            UseFarDem(grid, n);
+            if (_far == null) return;
+            GameObject oldSkirt = GameObject.Find("TerrainSkirt");
+            if (oldSkirt != null) { oldSkirt.name = "TerrainSkirtOld"; UnityEngine.Object.Destroy(oldSkirt); }
+            GameObject oldSea = GameObject.Find("Sea");
+            if (oldSea != null) { oldSea.name = "SeaOld"; UnityEngine.Object.Destroy(oldSea); }
+            BuildSkirt();
+            BuildSea();
+        }
+
+        /// <summary>Harita dışının uydu görüntüsü geldi: eteğe takılır.</summary>
+        public static void SetFarTexture(Texture2D tex)
+        {
+            _farTex = tex;
+            ApplySkirtTexture();
+        }
+
+        static float FarSample(float x, float z)
+        {
+            float st = 2f * FarHalf / (_farN - 1);
+            float gx = Mathf.Clamp((x + FarHalf) / st, 0f, _farN - 1.001f);
+            float gz = Mathf.Clamp((z + FarHalf) / st, 0f, _farN - 1.001f);
+            int ix = (int)gx, iz = (int)gz;
+            float fx = gx - ix, fz = gz - iz;
+            int o = iz * _farN + ix;
+            float h0 = _far[o] + (_far[o + 1] - _far[o]) * fx;
+            float h1 = _far[o + _farN] + (_far[o + _farN + 1] - _far[o + _farN]) * fx;
+            return h0 + (h1 - h0) * fz;
+        }
+
+        /// <summary>Malzemeye doku, doku ölçeği / kayması ve yakın ayrıntı gürültüsü oranını yazar.</summary>
+        public static void SetTerrainTexture(Material mat, Texture tex, Vector2 scale, Vector2 offset, float detail)
+        {
+            if (mat == null) return;
+            if (mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", tex);
+                mat.SetTextureScale("_MainTex", scale);
+                mat.SetTextureOffset("_MainTex", offset);
+            }
+            if (mat.HasProperty("_BaseMap"))
+            {
+                mat.SetTexture("_BaseMap", tex);
+                mat.SetTextureScale("_BaseMap", scale);
+                mat.SetTextureOffset("_BaseMap", offset);
+            }
+            if (mat.HasProperty("_Detail")) mat.SetFloat("_Detail", detail);
+        }
+
+        /// <summary>
+        /// Eteğin dokusu: gerçek uydu görüntüsü varsa o (etek UV'si +-FarHalf karesine yayılır), yoksa 2600 m'de bir
+        /// aynalanarak yinelenen üretilmiş orman / açıklık dokusu.
+        /// </summary>
+        static void ApplySkirtTexture()
+        {
+            if (_skirtMat == null) return;
+            if (_farTex != null) SetTerrainTexture(_skirtMat, _farTex, Vector2.one, Vector2.zero, 0f);
+            else
+            {
+                float rep = 2f * FarHalf / 2600f;
+                SetTerrainTexture(_skirtMat, _skirtTex, new Vector2(rep, rep), Vector2.zero, 1f);
+            }
+        }
+
+        /// <summary>r. halkanın harita yarı kenarına göre ölçeği: 0. halka tam kenardadır, dışa doğru aralık büyür.</summary>
+        static float SkirtScale(int r)
+        {
+            if (r <= 0) return 1f;
+            float t = r / (float)SkirtRings;
+            return 1f + Mathf.Pow(t, 1.8f) * (SkirtM / (TerrainSize * 0.5f)) + 0.0005f;
+        }
+
+        /// <summary>Kenar boyunca saat yönünde dolaşan i. noktanın birim kare üzerindeki yeri (güney, doğu, kuzey, batı).</summary>
+        static void SkirtEdge(int i, out float ex, out float ez)
+        {
+            int side = i / SkirtPerSide;
+            float f = (i % SkirtPerSide) / (float)SkirtPerSide * 2f - 1f;
+            ex = side == 0 ? f : side == 1 ? 1f : side == 2 ? -f : -1f;
+            ez = side == 0 ? -1f : side == 1 ? f : side == 2 ? 1f : -f;
+        }
+
         /// <summary>
         /// Gerçek arazi: yükseklik haritasından iki yönlü doğrusal ara değer. Haritanın dışında veri yoktur;
         /// orası gerçek coğrafyanın genel düzenine göre üretilir: batı ve güneybatı açık denizdir (kara kenardan
@@ -100,8 +272,13 @@ namespace ParaglidingSim
             {
                 float g0;
                 float edge = RawHeightAndGully(x / scale * 0.9999f, z / scale * 0.9999f, out g0);
-                if (edge <= 0f) return edge;                               // deniz kenarı: dip olduğu gibi sürer
                 float d = (scale - 1f) * halfMap;                          // harita kenarına uzaklık (m)
+                // Deniz kenarı: dip kenardan açığa doğru hızla derinleşir (sığ dip ufka kadar sürerse deniz
+                // yüzeyiyle neredeyse aynı düzlemde kalır ve uzakta yüzeyin içinden görünür).
+                // Gerçek yükseklik verisi (SatelliteTiles indirir) varsa harita dışı da gerçektir; harita kenarındaki
+                // ilk 500 m'de 30 m'lik harita verisinden daha kaba uzak veriye yumuşak geçilir.
+                if (_far != null) return Mathf.Lerp(edge, FarSample(x, z), Step(0f, 500f, d));
+                if (edge <= 0f) return Mathf.Min(edge, Mathf.Lerp(edge, -60f, Step(0f, 2500f, d)));
                 // Kara / deniz yönü: merkezden bakınca 190-310° arası deniz, gerisi kara; sınır 25° içinde ve
                 // gürültüyle oynayarak geçer (düz bir hat olmaz).
                 float brg = Mathf.Repeat(Mathf.Atan2(x, z) * Mathf.Rad2Deg, 360f);
@@ -109,7 +286,7 @@ namespace ParaglidingSim
                 float land = 1f - Step(175f, 200f, brg) * (1f - Step(300f, 325f, brg));
                 // Deniz yanı: kıyı kenardan 350-1500 m açıkta, yer yer burun ve koy yaparak.
                 float shore = 350f + 1150f * Mathf.PerlinNoise(x * 0.0009f + 70f, z * 0.0009f + 15f);
-                float hSea = Mathf.Lerp(edge, -10f, Step(0f, shore, d));
+                float hSea = Mathf.Lerp(edge, -10f, Step(0f, shore, d)) - 50f * Step(shore, shore + 4000f, d);
                 // Kara yanı: tepeler kenarda sıfırdan başlar; uzaklaştıkça arazi dağlara doğru yükselir.
                 float grow = Step(0f, 900f, d);
                 float far = Step(2500f, 16000f, d);
@@ -405,28 +582,38 @@ namespace ParaglidingSim
                     if (col[a].r <= 0f && col[b].r <= 0f && col[c].r <= 0f && col[d].r <= 0f) continue;
                     tr.Add(a); tr.Add(c); tr.Add(b); tr.Add(b); tr.Add(c); tr.Add(d);
                 }
-            // Haritanın dışı: dört yanda ufka kadar kesintisiz deniz. Kara kenarlarında arazi eteği bunun
-            // üstünde kalır ve dışarı doğru denize iner; böylece ne deniz ne kara düz bir çizgiyle kesilir.
-            const float far = 60000f;
-            System.Action<float, float, float, float> slab = (x0, z0, x1, z1) =>
+            // Haritanın dışı: etekle birebir aynı halkalı ağ (aynı noktalar). Bütün köşeleri karada olan kareler
+            // çizilmez: deniz karanın altında sürmez, böylece uzakta kara ile deniz üst üste binip birbirinin
+            // içinden görünmez. Etek de tersini yapar (tamamen su altındaki kareleri çizmez); her kare en az
+            // birinde çizildiği için delik kalmaz. Kıyıyı kesen karelerde deniz yüzeyi karanın altına doğru dalar,
+            // kesişim çizgisi net kalır.
+            int ringBase = v.Count;
+            int ringLoop = SkirtPerSide * 4;
+            float[] ringH = new float[ringLoop * (SkirtRings + 1)];
+            for (int r = 0; r <= SkirtRings; r++)
             {
-                // Uzun levhalar parçalara bölünür: çok büyük üçgenlerde pus ve dalga hesabı bozulur.
-                const int parts = 6;
-                for (int px = 0; px < parts; px++)
-                    for (int pz = 0; pz < parts; pz++)
-                    {
-                        float ax = Mathf.Lerp(x0, x1, px / (float)parts), bx = Mathf.Lerp(x0, x1, (px + 1) / (float)parts);
-                        float az = Mathf.Lerp(z0, z1, pz / (float)parts), bz = Mathf.Lerp(z0, z1, (pz + 1) / (float)parts);
-                        int i0 = v.Count;
-                        v.Add(new Vector3(ax, 0f, az)); v.Add(new Vector3(bx, 0f, az)); v.Add(new Vector3(bx, 0f, bz)); v.Add(new Vector3(ax, 0f, bz));
-                        for (int q = 0; q < 4; q++) col.Add(new Color(1f, 0f, 0f, 1f));
-                        tr.Add(i0); tr.Add(i0 + 2); tr.Add(i0 + 1); tr.Add(i0); tr.Add(i0 + 3); tr.Add(i0 + 2);
-                    }
-            };
-            slab(-far, -far, -half, far);          // batı
-            slab(half, -far, far, far);            // doğu
-            slab(-half, -far, half, -half);        // güney
-            slab(-half, half, half, far);          // kuzey
+                float sc = SkirtScale(r);
+                float outD = (sc - 1f) * half;
+                for (int i = 0; i < ringLoop; i++)
+                {
+                    float ex, ez;
+                    SkirtEdge(i, out ex, out ez);
+                    float x = ex * half * sc, z = ez * half * sc;
+                    float h = Height(x, z);
+                    float y = h > 0f ? -Mathf.Min(60f, 2f * h) * Step(0f, 2000f, outD) : 0f;
+                    v.Add(new Vector3(x, y, z));
+                    col.Add(new Color(Mathf.Clamp01(-h / 22f), 0f, 0f, 1f));
+                    ringH[r * ringLoop + i] = h;
+                }
+            }
+            for (int r = 0; r < SkirtRings; r++)
+                for (int i = 0; i < ringLoop; i++)
+                {
+                    int qa = r * ringLoop + i, qb = r * ringLoop + (i + 1) % ringLoop, qc = qa + ringLoop, qd = qb + ringLoop;
+                    if (ringH[qa] > 1.5f && ringH[qb] > 1.5f && ringH[qc] > 1.5f && ringH[qd] > 1.5f) continue;
+                    tr.Add(ringBase + qa); tr.Add(ringBase + qc); tr.Add(ringBase + qb);
+                    tr.Add(ringBase + qb); tr.Add(ringBase + qc); tr.Add(ringBase + qd);
+                }
             Mesh m = new Mesh();
             m.name = "Sea";
             m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
@@ -596,6 +783,8 @@ namespace ParaglidingSim
         /// </summary>
         public static float Dryness(float x, float z)
         {
+            float coverForest, coverDry;
+            if (Cover(x, z, out coverForest, out coverDry)) return coverDry;
             float a = Mathf.PerlinNoise(x * 0.00075f + 3.3f, z * 0.00075f + 8.8f);
             float b = Mathf.PerlinNoise(x * 0.0026f + 61.7f, z * 0.0026f + 12.4f);
             float south = (Height(x, z + 40f) - Height(x, z - 40f)) / 80f;      // + = güneye bakan yamaç
@@ -617,14 +806,30 @@ namespace ParaglidingSim
             // Gölgelendiricilerin ortak değerleri: Atmosphere ilk karede güncelleyene kadar geçerli başlangıç.
             Shader.SetGlobalColor("_PgHaze", HazeColor);
             Shader.SetGlobalFloat("_PgSunLight", 1f);
+            Shader.SetGlobalColor("_PgZenith", new Color(0.20f, 0.42f, 0.80f, 1f));
             Shader.SetGlobalVector("_PgSunDir", new Vector4(0.2f, 0.9f, -0.3f, 0f));
             PickVillages();
             BuildTerrain();
+            // Harita dışının gerçek yükseklik verisi ve uydu görüntüsü daha önce indirildiyse hemen kullanılır;
+            // yoksa etek şimdilik üretilmiş araziyle kurulur, veri gelince yeniden kurulur (SetFarDem).
+            float[] far = SatelliteTiles.ReadFarDem();
+            if (far != null) UseFarDem(far, SatelliteTiles.FarDemN);
+            _farTex = SatelliteTiles.ReadFarTexture();
+            // Gerçek yüzey örtüsü (uydu görüntüsünden): termik kaynakları buna göre seçilir. Görüntü henüz inmediyse
+            // (ilk açılış) eski üretilmiş kuruluk / orman kuralları geçerlidir.
+            _cover = SatelliteTiles.ReadLandCover(CoverN);
+            if (GameObject.Find("MiniMap") == null) new GameObject("MiniMap").AddComponent<MiniMap>();
             BuildSkirt();
             BuildSea();
-            BuildWater();
-            BuildSettlements();
-            BuildCableCar();
+            // Kodla üretilen yüzey nesneleri (binalar, oteller, yollar, ağaçlar, kayalar, antenler, teleferik, kalkış
+            // tesisi) kapalıdır: yüzeyde yalnızca uydu görüntüsü vardır, fotoğraftaki gerçek yerlerle çakışmazlar.
+            if (SurfaceObjects)
+            {
+                BuildWater();
+                BuildSettlements();
+                BuildCableCar();
+            }
+            SatelliteTiles.Begin(_far == null, _farTex == null, !SatelliteLoaded);
             if (Atmosphere.Instance == null) new GameObject("Atmosphere").AddComponent<Atmosphere>();
 
             ParagliderWing wing = ParagliderWing.Instance;
@@ -640,6 +845,7 @@ namespace ParaglidingSim
             if (cam != null)
             {
                 cam.farClipPlane = 60000f;                 // açık deniz ufka kadar görünsün
+                cam.nearClipPlane = 0.5f;                  // derinlik hassasiyeti (kamera kanada en çok 2 m yaklaşır)
                 OrbitCamera orbit = cam.GetComponent<OrbitCamera>();
                 if (orbit != null)
                 {
@@ -765,6 +971,8 @@ namespace ParaglidingSim
         /// <summary>Bir noktadaki orman yoğunluğu 0..1 (yükseklik ve eğimi kendisi hesaplar).</summary>
         public static float ForestAt(float x, float z)
         {
+            float coverForest, coverDry;
+            if (Cover(x, z, out coverForest, out coverDry)) return coverForest;
             float h = Height(x, z);
             float sx = (Height(x + 12f, z) - h) / 12f, sz = (Height(x, z + 12f) - h) / 12f;
             Vector3 n = new Vector3(-sx, 1f, -sz).normalized;
@@ -1658,42 +1866,39 @@ namespace ParaglidingSim
         {
             GameObject terrain = GameObject.Find("Terrain");
             if (terrain == null) return;
-            const int rings = 40, perSide = 180;
-            int loop = perSide * 4;
+            const int rings = SkirtRings;
+            int loop = SkirtPerSide * 4;
             float half = TerrainSize * 0.5f;
             Vector3[] v = new Vector3[loop * (rings + 1)];
             Vector2[] uv = new Vector2[v.Length];
-            const float tile = 2600f;                       // doku bu aralıkla (aynalanarak) yinelenir
             for (int i = 0; i < loop; i++)
             {
-                int side = i / perSide;
-                float f = (i % perSide) / (float)perSide * 2f - 1f;
-                // Kenar boyunca saat yönünde dolaş: güney, doğu, kuzey, batı.
-                float ex = side == 0 ? f : side == 1 ? 1f : side == 2 ? -f : -1f;
-                float ez = side == 0 ? -1f : side == 1 ? f : side == 2 ? 1f : -f;
+                float ex, ez;
+                SkirtEdge(i, out ex, out ez);
                 for (int r = 0; r <= rings; r++)
                 {
-                    float t = r / (float)rings;
-                    float sc = 1f + Mathf.Pow(t, 2.3f) * (SkirtM / half) + (r == 0 ? 0f : 0.0005f);
+                    float sc = SkirtScale(r);
                     float x = ex * half * sc, z = ez * half * sc;
                     v[r * loop + i] = new Vector3(x, r == 0 ? Mathf.Max(Height(ex * half, ez * half), MeshHeight(ex * half * 0.9999f, ez * half * 0.9999f)) : Height(x, z), z);
-                    uv[r * loop + i] = new Vector2(x / tile, z / tile);
+                    uv[r * loop + i] = new Vector2((x + FarHalf) / (2f * FarHalf), (z + FarHalf) / (2f * FarHalf));
                 }
             }
-            int[] tr = new int[loop * rings * 6];
-            int k = 0;
+            // Bütün köşeleri su altında olan kareler çizilmez: deniz saydam değildir, dip zaten görünmez; çizilirse
+            // uzakta deniz yüzeyiyle karışır. (Dış deniz ağı aynı noktaları kullanır ve tersini eler.)
+            var trl = new System.Collections.Generic.List<int>(loop * rings * 6);
             for (int r = 0; r < rings; r++)
                 for (int i = 0; i < loop; i++)
                 {
                     int a = r * loop + i, b = r * loop + (i + 1) % loop, c = a + loop, d = b + loop;
-                    tr[k++] = a; tr[k++] = c; tr[k++] = b; tr[k++] = b; tr[k++] = c; tr[k++] = d;
+                    if (v[a].y < -1f && v[b].y < -1f && v[c].y < -1f && v[d].y < -1f) continue;
+                    trl.Add(a); trl.Add(c); trl.Add(b); trl.Add(b); trl.Add(c); trl.Add(d);
                 }
             Mesh m = new Mesh();
             m.name = "TerrainSkirt";
             m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             m.vertices = v;
             m.uv = uv;
-            m.triangles = tr;
+            m.triangles = trl.ToArray();
             m.RecalculateNormals();
             m.RecalculateBounds();
             GameObject go = new GameObject("TerrainSkirt");
@@ -1701,100 +1906,121 @@ namespace ParaglidingSim
             MeshRenderer mr = go.AddComponent<MeshRenderer>();
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
-            // Eteğin kendi dokusu: harita dokusunun kenar pikselini germek uzun çizgiler yapıyordu. Bunun yerine
-            // orman ve açıklık yamalarından oluşan, aynalanarak yinelenen küçük bir doku kullanılır.
-            const int ts = 256;
-            Color32[] pix = new Color32[ts * ts];
-            Color forest = new Color(0.15f, 0.29f, 0.13f), meadow = new Color(0.44f, 0.51f, 0.23f), dry = new Color(0.63f, 0.59f, 0.33f);
-            for (int y = 0; y < ts; y++)
-                for (int x = 0; x < ts; x++)
-                {
-                    float fx = x / (float)ts, fy = y / (float)ts;
-                    float a = Mathf.PerlinNoise(fx * 5f + 3.1f, fy * 5f + 8.7f) + 0.4f * Mathf.PerlinNoise(fx * 17f + 1f, fy * 17f + 2f);
-                    float b = Mathf.PerlinNoise(fx * 9f + 41f, fy * 9f + 13f);
-                    Color c = Color.Lerp(forest, meadow, Step(0.62f, 0.78f, a));
-                    c = Color.Lerp(c, dry, 0.7f * Step(0.60f, 0.72f, b) * Step(0.62f, 0.78f, a));
-                    c *= 0.88f + 0.24f * Mathf.PerlinNoise(fx * 40f, fy * 40f);
-                    c.a = 1f;
-                    pix[y * ts + x] = c;
-                }
-            Texture2D tex = new Texture2D(ts, ts, TextureFormat.RGBA32, true);
-            tex.name = "SkirtColour";
-            tex.wrapMode = TextureWrapMode.Mirror;
-            tex.anisoLevel = 8;
-            tex.SetPixels32(pix);
-            tex.Apply(true);
-            Material mat = new Material(terrain.GetComponent<MeshRenderer>().sharedMaterial);
-            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
-            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
-            mr.sharedMaterial = mat;
+            // Üretilmiş etek dokusu (uzak uydu görüntüsü gelene kadar): orman ve açıklık yamaları.
+            if (_skirtTex == null)
+            {
+                const int ts = 256;
+                Color32[] pix = new Color32[ts * ts];
+                Color forest = new Color(0.20f, 0.28f, 0.17f), meadow = new Color(0.45f, 0.47f, 0.29f), dry = new Color(0.63f, 0.59f, 0.38f);
+                for (int y = 0; y < ts; y++)
+                    for (int x = 0; x < ts; x++)
+                    {
+                        float fx = x / (float)ts, fy = y / (float)ts;
+                        float a = Mathf.PerlinNoise(fx * 5f + 3.1f, fy * 5f + 8.7f) + 0.4f * Mathf.PerlinNoise(fx * 17f + 1f, fy * 17f + 2f);
+                        float b = Mathf.PerlinNoise(fx * 9f + 41f, fy * 9f + 13f);
+                        Color c = Color.Lerp(forest, meadow, Step(0.62f, 0.78f, a));
+                        c = Color.Lerp(c, dry, 0.7f * Step(0.60f, 0.72f, b) * Step(0.62f, 0.78f, a));
+                        c *= 0.88f + 0.24f * Mathf.PerlinNoise(fx * 40f, fy * 40f);
+                        c.a = 1f;
+                        pix[y * ts + x] = c;
+                    }
+                _skirtTex = new Texture2D(ts, ts, TextureFormat.RGBA32, true);
+                _skirtTex.name = "SkirtColour";
+                _skirtTex.wrapMode = TextureWrapMode.Mirror;
+                _skirtTex.anisoLevel = 8;
+                _skirtTex.SetPixels32(pix);
+                _skirtTex.Apply(true);
+            }
+            if (_skirtMat == null && TerrainMats != null && TerrainMats.Length > 0) _skirtMat = new Material(TerrainMats[0]);
+            ApplySkirtTexture();
+            mr.sharedMaterial = _skirtMat;
         }
 
+        /// <summary>
+        /// Arazi: yükseklik haritasından (30 m ızgara) kurulur ve TerrainChunks x TerrainChunks parçaya bölünür. Her
+        /// parçanın kendi malzemesi ve kendi uydu dokusu vardır (tek dokuya sığmayacak çözünürlük için). Normaller
+        /// ızgaradan hesaplanır, böylece parça sınırında ışık dikişi olmaz. Uydu dokuları daha önce indirildiyse
+        /// önbellekten okunur; yoksa kodla üretilen doku takılır ve SatelliteTiles arka planda indirir.
+        /// </summary>
         static void BuildTerrain()
         {
             int n = Grid + 1;
             float half = TerrainSize * 0.5f;
             float step = TerrainSize / Grid;
-            Vector3[] verts = new Vector3[n * n];
-            Vector2[] uv = new Vector2[n * n];
+            _gridH = null;
+            float[] gh = new float[n * n];
             for (int iz = 0; iz < n; iz++)
-            {
                 for (int ix = 0; ix < n; ix++)
-                {
-                    float x = -half + ix * step;
-                    float z = -half + iz * step;
-                    verts[iz * n + ix] = new Vector3(x, Height(x, z), z);
-                    uv[iz * n + ix] = new Vector2(ix / (float)Grid, iz / (float)Grid);
-                }
-            }
-            _gridH = new float[n * n];
-            for (int i = 0; i < verts.Length; i++) _gridH[i] = verts[i].y;
-            int[] tris = new int[Grid * Grid * 6];
-            int k = 0;
-            for (int iz = 0; iz < Grid; iz++)
-            {
-                for (int ix = 0; ix < Grid; ix++)
-                {
-                    int a = iz * n + ix;
-                    int b = a + 1;
-                    int c = a + n;
-                    int d = c + 1;
-                    tris[k++] = a; tris[k++] = c; tris[k++] = b;
-                    tris[k++] = b; tris[k++] = c; tris[k++] = d;
-                }
-            }
-            Mesh mesh = new Mesh();
-            mesh.name = "Terrain";
-            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            mesh.vertices = verts;
-            mesh.uv = uv;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
+                    gh[iz * n + ix] = Height(-half + ix * step, -half + iz * step);
+            _gridH = gh;
 
-            GameObject go = new GameObject("Terrain");
-            go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-
+            int chunks = TerrainChunks, per = Grid / chunks, m = per + 1;
             Material template = Resources.Load<Material>("Paraglider/WingCloth");
-            Material mat;
-            if (template != null) mat = new Material(template);
-            else mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            // Uzakta ufuk pusuna solan arazi gölgelendiricisi (varsa).
             Shader hazeShader = HazeShader();
-            if (hazeShader != null)
-            {
-                mat = new Material(hazeShader);
-                if (mat.HasProperty("_Detail")) mat.SetFloat("_Detail", 1f);
-            }
-            Texture2D tex = BuildTexture();
-            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
-            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
-            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0f);
-            if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 2f);
-            mr.sharedMaterial = mat;
+            Texture2D[] sat = SatelliteTiles.LoadChunks();
+            Texture2D gen = sat == null ? BuildTexture() : null;
+            SatelliteLoaded = sat != null;
+            TerrainMats = new Material[chunks * chunks];
+            GameObject root = new GameObject("Terrain");
+            for (int cz = 0; cz < chunks; cz++)
+                for (int cx = 0; cx < chunks; cx++)
+                {
+                    Vector3[] verts = new Vector3[m * m];
+                    Vector3[] norms = new Vector3[m * m];
+                    Vector2[] uv = new Vector2[m * m];
+                    for (int jz = 0; jz < m; jz++)
+                        for (int jx = 0; jx < m; jx++)
+                        {
+                            int ix = cx * per + jx, iz = cz * per + jz;
+                            verts[jz * m + jx] = new Vector3(-half + ix * step, gh[iz * n + ix], -half + iz * step);
+                            uv[jz * m + jx] = new Vector2(jx / (float)per, jz / (float)per);
+                            int xa = Mathf.Max(ix - 1, 0), xb = Mathf.Min(ix + 1, Grid);
+                            int za = Mathf.Max(iz - 1, 0), zb = Mathf.Min(iz + 1, Grid);
+                            float sx = (gh[iz * n + xb] - gh[iz * n + xa]) / ((xb - xa) * step);
+                            float sz = (gh[zb * n + ix] - gh[za * n + ix]) / ((zb - za) * step);
+                            norms[jz * m + jx] = new Vector3(-sx, 1f, -sz).normalized;
+                        }
+                    int[] tris = new int[per * per * 6];
+                    int k = 0;
+                    for (int jz = 0; jz < per; jz++)
+                        for (int jx = 0; jx < per; jx++)
+                        {
+                            int a = jz * m + jx, b = a + 1, c = a + m, d = c + 1;
+                            // Bütün köşeleri su altında olan kareler çizilmez (deniz saydam değildir; dip görünmez).
+                            if (verts[a].y < -1f && verts[b].y < -1f && verts[c].y < -1f && verts[d].y < -1f) continue;
+                            tris[k++] = a; tris[k++] = c; tris[k++] = b;
+                            tris[k++] = b; tris[k++] = c; tris[k++] = d;
+                        }
+                    if (k < tris.Length) System.Array.Resize(ref tris, k);
+                    Mesh mesh = new Mesh();
+                    mesh.name = "TerrainChunk";
+                    mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                    mesh.vertices = verts;
+                    mesh.normals = norms;
+                    mesh.uv = uv;
+                    mesh.triangles = tris;
+                    mesh.RecalculateBounds();
+
+                    GameObject go = new GameObject("TerrainChunk");
+                    go.transform.SetParent(root.transform, false);
+                    go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                    MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+                    Material mat;
+                    if (hazeShader != null) mat = new Material(hazeShader);
+                    else if (template != null) mat = new Material(template);
+                    else mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+                    int ci = cz * chunks + cx;
+                    // Fotoğrafın kendi ayrıntısı vardır: yakın gürültü yalnızca hafif bir doku katar.
+                    if (sat != null) SetTerrainTexture(mat, sat[ci], Vector2.one, Vector2.zero, SatelliteTiles.DetailNoise);
+                    else SetTerrainTexture(mat, gen, new Vector2(1f / chunks, 1f / chunks), new Vector2(cx / (float)chunks, cz / (float)chunks), 1f);
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
+                    if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0f);
+                    if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 2f);
+                    mr.sharedMaterial = mat;
+                    TerrainMats[ci] = mat;
+                }
         }
 
         /// <summary>

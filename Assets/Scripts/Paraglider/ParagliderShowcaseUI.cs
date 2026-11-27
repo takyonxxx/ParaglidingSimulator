@@ -357,7 +357,7 @@ namespace ParaglidingSim
                              : _sim.AirLiftMs < -0.5f ? "   (" + L.T("bastırıcı") + " " + _sim.AirLiftMs.ToString("F1") + ")" : "");
                     sc = fighting ? warn : new Color(1f, 0.80f, 0.30f);
                 }
-                else if (_sim.Stalled) status = _sim.Backfly > 0.5f ? L.T("GERİ UÇUŞ (BACKFLY)") : L.T("STOL");
+                else if (_sim.Stalled) status = _sim.Backfly > 0.5f ? L.T("GERİ UÇUŞ (BACKFLY)") : _sim.Parachutal > 0.5f ? L.T("PARAŞÜTAL STOL  -  elleri tamamen kaldır") : L.T("STOL");
                 else if (_sim.Spinning) status = L.T("SPİN");
                 else if (_sim.StallProgress > 0.05f) { status = L.T("STOLA %") + (_sim.StallProgress * 100f).ToString("F0"); sc = new Color(1f, 0.80f, 0.30f); }
                 else if (_sim.SpinWarning > 0.03f) { status = L.T("TEK TARAF KOPUYOR %") + (_sim.SpinWarning * 100f).ToString("F0") + L.T("  -  freni bırak"); sc = new Color(1f, 0.80f, 0.30f); }
@@ -573,6 +573,23 @@ namespace ParaglidingSim
             GUILayout.EndArea();
         }
 
+        /// <summary>
+        /// Kanadı Belcekız kumsalının ~200 m açığına, denizden 1000 m yüksekliğe, kıyıya dönük koyar (deniz üstü
+        /// manevra çalışması için). Yükseklik sürgüsü de 1000 m olur: "Dön" aynı yere, aynı yüksekliğe geri koyar.
+        /// </summary>
+        void GoToSea()
+        {
+            if (_sim == null) return;
+            Vector3 point, toShore;
+            SimEnvironment.SeaOffBelcekiz(200f, out point, out toShore);
+            point.y = 1000f;
+            if (_man != null) _man.Recover();
+            SimEnvironment.StartHeightAboveGround = 1000f;
+            float heading = Mathf.Atan2(toShore.x, toShore.z) * Mathf.Rad2Deg;
+            _sim.transform.SetPositionAndRotation(point, Quaternion.Euler(0f, heading, 0f));
+            _sim.RepackReserve();
+        }
+
         void DrawControls()
         {
             GUILayout.BeginVertical(_box, GUILayout.Width(PanelWidth));
@@ -619,6 +636,10 @@ namespace ParaglidingSim
                     if (_man != null) _man.ResetHeight();
                     _sim.RepackReserve();
                 }
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(MiniMap.Show ? L.T("Haritayı gizle") : L.T("Harita"))) MiniMap.Show = !MiniMap.Show;
+                if (GUILayout.Button(L.T("Denize git (Belcekız)"))) GoToSea();
+                GUILayout.EndHorizontal();
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(L.T("Hassasiyet"), _text, GUILayout.Width(70f));
                 _sim.response = GUILayout.HorizontalSlider(_sim.response, 0.4f, 1.6f, GUILayout.Height(18f));
@@ -715,7 +736,8 @@ namespace ParaglidingSim
         /// </summary>
         void ResetDefaults()
         {
-            AirModel.TimeOfDay = AirModel.SolarNoonHour;
+            AirModel.StartHour = AirModel.DefaultStartHour;
+            AirModel.TimeOfDay = AirModel.StartHour;
             AirModel.WindFromDeg = 300f;
             AirModel.WindKmh = 12f;
             AirModel.Gustiness = 0.4f;
@@ -932,52 +954,52 @@ namespace ParaglidingSim
             // Beden bu karede değişmiş olabilir: özellikleri yeniden al.
             p = _wing.Properties;
             hs = GenieRace5Data.Get(_wing.harnessSize);
+            // Saat ve hava en üstte (liste uzayınca panelin altı ekrana sığmıyordu).
+            GUILayout.Label(L.T("Saat ve hava"), _head);
+            // Başlangıç saati: "Simülatörü başlat" denince saat buna alınır (15 dakikalık adımlar). Mevsim temmuzdur.
+            float startHour = Mathf.Round(HavaRow(L.T("Başlangıç saati"), AirModel.StartHour, 7f, 20f,
+                Mathf.FloorToInt(AirModel.StartHour).ToString("00") + ":" + Mathf.RoundToInt((AirModel.StartHour % 1f) * 60f).ToString("00")) * 4f) / 4f;
+            if (Mathf.Abs(startHour - AirModel.StartHour) > 1e-3f)
+            {
+                AirModel.StartHour = startHour;
+                // Uçuş başlamadıysa güneş ve termikler hemen yeni saate göre görünsün.
+                if (_sim == null || !_sim.running) AirModel.TimeOfDay = startHour;
+            }
+            AirModel.TimeOfDay = HavaRow(L.T("Saat (şu an)"), AirModel.TimeOfDay, 7f, 20f,
+                Mathf.FloorToInt(AirModel.TimeOfDay).ToString("00") + ":" + Mathf.FloorToInt((AirModel.TimeOfDay % 1f) * 60f).ToString("00"));
+            Row(L.T("Mevsim / termik"), L.T("temmuz") + "   %" + (AirModel.SolarFactor * 100f).ToString("F0") + L.T("   taban ") + (AirModel.CloudBase + SimEnvironment.SeaLevelM).ToString("F0") + " m");
+            GUILayout.BeginHorizontal();
+            AirModel.VarioSound = GUILayout.Toggle(AirModel.VarioSound, L.T(" Vario sesi"));
+            AirModel.WindSound = GUILayout.Toggle(AirModel.WindSound, L.T(" Rüzgâr sesi"));
+            GUILayout.EndHorizontal();
+
+            // Kanat ve harness: yalnızca uçuşu ilgilendiren temel değerler.
+            GUILayout.Space(4f);
             GUILayout.Label(L.T("Kanat  -  ") + Enzo3Data.ModelName + " " + p.sizeName, _head);
-            Row(L.T("Sertifika"), L.T("CCC"));
-            Row(L.T("Hücre sayısı"), Enzo3Data.Cells.ToString());
-            Row(L.T("Düz alan"), p.specFlatAreaM2.ToString("F1") + " m²");
-            Row(L.T("İzdüşüm alanı"), p.specProjectedAreaM2.ToString("F1") + " m²");
-            Row(L.T("Düz açıklık"), p.specFlatSpanM.ToString("F1") + " m");
-            Row(L.T("İzdüşüm açıklığı"), p.specProjectedSpanM.ToString("F1") + " m");
-            Row(L.T("En-boy oranı"), Enzo3Data.FlatAspectRatio.ToString("F2") + L.T(" düz / ") + Enzo3Data.ProjectedAspectRatio.ToString("F1") + L.T(" izd."));
-            Row(L.T("Kök veter"), p.specRootChordM.ToString("F2") + " m");
-            Row(L.T("Kanat ağırlığı"), p.gliderWeightKg.ToString("F1") + L.T(" kg"));
+            Row(L.T("Alan"), p.specFlatAreaM2.ToString("F1") + L.T(" m² düz / ") + p.specProjectedAreaM2.ToString("F1") + L.T(" m² izd."));
+            Row(L.T("Açıklık"), p.specFlatSpanM.ToString("F1") + L.T(" m düz / ") + p.specProjectedSpanM.ToString("F1") + L.T(" m izd."));
             Row(L.T("Ağırlık aralığı"), p.minFlightWeightKg.ToString("F0") + "-" + p.maxFlightWeightKg.ToString("F0") + L.T(" kg"));
             Row(L.T("Kanat yükü"), p.wingLoadingFlatKgM2.ToString("F2") + L.T(" kg/m² (düz)"));
-            Row(L.T("Hat yük limiti"), p.lineLoadLimitKg.ToString("F1") + L.T(" kg"));
-            Row(L.T("İç hacim"), p.canopyVolumeM3.ToString("F1") + " m³ (" + p.enclosedAirMassKg.ToString("F1") + L.T(" kg hava)"));
-            Row(L.T("Atalet (kg·m²)"), L.T("yunus ") + p.inertiaPitch.ToString("F0") + L.T(" / yatış ") + p.inertiaRoll.ToString("F0")
-                                  + L.T(" / sapma ") + p.inertiaYaw.ToString("F0"));
             Row(L.T("Hızlandırıcı"), (_wing.speedBar * Enzo3Data.SpeedTravelMm).ToString("F0") + " / "
                                 + Enzo3Data.SpeedTravelMm.ToString("F0") + L.T(" mm"));
 
-            GUILayout.Space(6f);
+            GUILayout.Space(4f);
             GUILayout.Label(L.T("Harness  -  ") + GenieRace5Data.ModelName + " " + hs.name, _head);
             Row(L.T("Pilot boyu"), (_wing.harnessSize == GenieRace5Size.XS
                 ? "< " + hs.pilotMaxCm.ToString("F0")
                 : hs.pilotMinCm.ToString("F0") + "-" + hs.pilotMaxCm.ToString("F0")) + L.T(" cm"));
             Row(L.T("Ağırlık"), hs.weightKg.ToString("F2") + L.T(" kg"));
-            Row(L.T("Karabina mesafesi"), hs.carabinerDistanceCm.ToString("F0") + L.T(" cm"));
-            Row(L.T("Oturak"), hs.seatWidthCm.ToString("F0") + " x " + hs.seatLengthCm.ToString("F0") + L.T(" cm"));
-            Row(L.T("Kurtarma kabı"), GenieRace5Data.RescueContainers + " x " + hs.rescueVolumeCm3.ToString("F0") + L.T(" cm³"));
-            Row(L.T("Balast"), hs.ballastLitres.ToString("F1") + " L");
-            Row(L.T("Koruyucu"), GenieRace5Data.Protector);
-            Row(L.T("Azami askı yükü"), GenieRace5Data.MaxClipInWeightKg.ToString("F0") + L.T(" kg"));
 
-            GUILayout.Space(6f);
-            GUILayout.Label(L.T("Hava"), _head);
-            AirModel.TimeOfDay = HavaRow(L.T("Saat"), AirModel.TimeOfDay, 7f, 20f,
-                Mathf.FloorToInt(AirModel.TimeOfDay).ToString("00") + ":" + Mathf.FloorToInt((AirModel.TimeOfDay % 1f) * 60f).ToString("00"));
-            Row(L.T("Termik gücü"), "%" + (AirModel.SolarFactor * 100f).ToString("F0") + L.T("   bulut tabanı ") + (AirModel.CloudBase + SimEnvironment.SeaLevelM).ToString("F0") + " m");
-            AirModel.VarioSound = GUILayout.Toggle(AirModel.VarioSound, L.T(" Vario sesi"));
-            AirModel.WindSound = GUILayout.Toggle(AirModel.WindSound, L.T(" Rüzgâr sesi"));
-            if (!string.IsNullOrEmpty(Atmosphere.SourceReport)) GUILayout.Label(Atmosphere.SourceReport, _small);
-            GUILayout.Space(6f);
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
             _wing.showLines = GUILayout.Toggle(_wing.showLines, L.T(" Hatları göster"));
             _wing.showPilot = GUILayout.Toggle(_wing.showPilot, L.T(" Pilotu göster"));
+            GUILayout.EndHorizontal();
             _wing.whiteLowerSurface = GUILayout.Toggle(_wing.whiteLowerSurface, L.T(" Alt yüzey beyaz"));
+            GUILayout.BeginHorizontal();
             _wing.flipRightText = GUILayout.Toggle(_wing.flipRightText, L.T(" Sağ uç yazısını çevir"));
             _wing.flipLeftText = GUILayout.Toggle(_wing.flipLeftText, L.T(" Sol uç yazısını çevir"));
+            GUILayout.EndHorizontal();
             GUILayout.Label(L.T("Fare: sol tuş = kaydır, sağ tuş = döndür, tekerlek = yakınlaş"), _small);
             GUILayout.EndVertical();
             if (Event.current.type == EventType.Repaint) _propsRect = GUILayoutUtility.GetLastRect();
