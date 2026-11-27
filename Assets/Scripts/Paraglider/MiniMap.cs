@@ -66,13 +66,18 @@ namespace ParaglidingSim
                 _centre = new GUIStyle(_text);
                 _centre.alignment = TextAnchor.MiddleCenter;
             }
+            // Ana arayüzle aynı ölçek (yüksek çözünürlükte büyür); konumlar ölçeklenmiş ekran genişliğine göredir.
+            float scale = Mathf.Max(1f, Screen.height / 900f);
+            Matrix4x4 baseMatrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
+            GUI.matrix = baseMatrix;
+            float screenW = Screen.width / scale;
             Vector3 p = wing.transform.position;
             float half = SimEnvironment.TerrainSize * 0.5f;
             // Görünümün merkezi: paraşüt haritanın içindeyse harita merkezi, dışındaysa paraşüt.
             float cx = 0f, cz = 0f;
             if (Mathf.Abs(p.x) > half * 0.95f || Mathf.Abs(p.z) > half * 0.95f) { cx = p.x; cz = p.z; }
 
-            Rect box = new Rect(Screen.width - Size - 12f, 262f, Size, Size + 42f);
+            Rect box = new Rect(screenW - Size - 12f, 226f, Size, Size + 42f);
             Rect map = new Rect(box.x, box.y, Size, Size);
             GUI.color = new Color(0f, 0f, 0f, 0.78f);
             GUI.DrawTexture(new Rect(box.x - 3f, box.y - 3f, box.width + 6f, box.height + 6f), Pixel());
@@ -90,10 +95,11 @@ namespace ParaglidingSim
             // Paraşüt: konumda, burnu uçuş yönüne dönük ok. Kuzey yukarıda, doğu sağda.
             float mx = map.x + Mathf.Clamp01((p.x - cx + half) / (2f * half)) * Size;
             float my = map.y + (1f - Mathf.Clamp01((p.z - cz + half) / (2f * half))) * Size;
-            Matrix4x4 old = GUI.matrix;
-            GUIUtility.RotateAroundPivot(wing.transform.eulerAngles.y, new Vector2(mx, my));
+            // (GUIUtility.RotateAroundPivot ölçekli matriste kayar; dönüş elle birleştirilir.)
+            Vector3 pivot = new Vector3(mx, my, 0f);
+            GUI.matrix = baseMatrix * Matrix4x4.TRS(pivot, Quaternion.Euler(0f, 0f, wing.transform.eulerAngles.y), Vector3.one) * Matrix4x4.Translate(-pivot);
             GUI.DrawTexture(new Rect(mx - 10f, my - 10f, 20f, 20f), Arrow());
-            GUI.matrix = old;
+            GUI.matrix = baseMatrix;
             GUI.Label(new Rect(map.x + 4f, map.y + 2f, 30f, 18f), L.English ? "N" : "K", _text);
 
             double lat = Lat0 + p.z / MLat;

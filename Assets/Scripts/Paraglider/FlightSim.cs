@@ -383,8 +383,10 @@ namespace ParaglidingSim
                     // Sarkacı kendi doğal ritminde it: yarım periyotta bir taraf değiştir; her yarımın ilk
                     // %86'sında o tarafın freni + ağırlığı verilir, kısa bir an bırakılıp öbür tarafa geçilir.
                     // Fren sürekli tutulursa kanat salınmaz, o yöne spirale girer; bu yüzden zamanlama şarttır.
-                    float omegaN = 1.2f * Mathf.Sqrt(Mathf.Clamp(response, 0.4f, 1.6f));
-                    float period = 2f * Mathf.PI / (omegaN * 0.893f);          // sönümlü doğal periyot (≈5.9 s)
+                    // Uçuş modelindeki yatış sarkacıyla aynı frekans (bedenin asılma boyuna bağlı).
+                    float hangM = Enzo3Data.ArcTopHeightXXS * Enzo3Data.Get(_wing.size).scaleRatio;
+                    float omegaN = 1.04f * Mathf.Sqrt(9.81f / hangM) * Mathf.Sqrt(Mathf.Clamp(response, 0.4f, 1.6f));
+                    float period = 2f * Mathf.PI / (omegaN * 0.893f);          // sönümlü doğal periyot (M beden ≈6,2 s)
                     float half = 0.5f * period;
                     float ph = Mathf.Repeat(_autoT, period);
                     _autoSide = ph < half ? 1f : -1f;
@@ -416,7 +418,7 @@ namespace ParaglidingSim
                         ws = 1f;
                         AutoStatus = L.T("Spiral: giriş, yatış ") + Mathf.Abs(_bank).ToString("F0") + "°";
                     }
-                    else if (_autoT < 13f)
+                    else if (_autoT < 16f)
                     {
                         lt = 0.30f;
                         ws = -0.4f;
@@ -671,6 +673,15 @@ namespace ParaglidingSim
                 _stallEntryT = 0f;
             }
             _forcedStallT = Mathf.Max(0f, _forcedStallT - dt);
+            // Stol çıkışının ilk anlarında kanat henüz uçmuyordur (hız düşük): öne atılmayı yakalamak için fren erken ve
+            // fazla çekilirse akım yeniden kopar ve kanat tekrar stola düşer. Yakalama, kanat pilotun önüne geçerken
+            // ölçülü frenle (%30-50) yapılmalıdır.
+            if (!_stalled && _sinceStallExit < 1.4f && both > 0.55f && _speed < 0.70f * vTrim * load)
+            {
+                _stalled = true;
+                _stallEntryT = 0f;
+                _stallTimer = 1f;
+            }
             if (!_stalled)
             {
                 // Kapanma sürerken de geçerlidir: derin fren kapanmış kanadı da stola sokar.
@@ -806,11 +817,11 @@ namespace ParaglidingSim
                 {
                     float held = _spinDir > 0f ? right : left;
                     _spinHeld += dt;
-                    if (held < 0.40f)
+                    if (held < 0.25f)
                     {
                         // Akım geri yapıştı: kanat öne ve dönüş yönüne doğru atılır.
                         _spinning = false;
-                        _spinExitKick = Mathf.Clamp01(0.35f + _spinHeld / 3f);
+                        _spinExitKick = Mathf.Clamp01(0.50f + _spinHeld / 2.5f);
                         // Atılma simetrik değildir: uçan yarı önde olduğu için kanat dönüş yönüne doğru
                         // yana da dalar (yatış darbesi).
                         _bankV += _spinDir * 55f * _spinExitKick;
@@ -833,15 +844,15 @@ namespace ParaglidingSim
                 // Çıkış ani değildir: fren bırakıldıktan sonra akımın kopan yarıya geri yapışması zaman alır
                 // ve kanat dönme ataletiyle yarım tur kadar daha döner; dönüş giderek yavaşlar.
                 _spin = Mathf.MoveTowards(_spin, _spinning ? 1f : 0f,
-                    (_spinning ? 2.5f : 0.45f + 0.9f * (1f - _spin)) * dt);
+                    (_spinning ? 2.5f : 0.30f + 0.6f * (1f - _spin)) * dt);
                 if (_spin > 0.001f)
                 {
                     vTarget = Mathf.Lerp(vTarget, 2f, _spin);
                     sink = Mathf.Lerp(sink, Mathf.Max(sink, 6.5f * load), _spin);
                 }
                 // Çıkış atılması simetrik frenle sönümlenir; fren yoksa kanat pilotun önüne dalar.
-                _spinExitKick = Mathf.MoveTowards(_spinExitKick, 0f, (0.5f + 2.2f * both) * dt);
-                _stallExitKick = Mathf.MoveTowards(_stallExitKick, 0f, (0.9f + 3.5f * both) * dt);
+                _spinExitKick = Mathf.MoveTowards(_spinExitKick, 0f, (0.4f + 1.2f * both) * dt);
+                _stallExitKick = Mathf.MoveTowards(_stallExitKick, 0f, (0.7f + 1.8f * both) * dt);
             }
 
             // Rakkas enerjisi: pilot kanadın altından geçerken (yatış hızı en yüksekken) yükseklik hıza
@@ -941,13 +952,20 @@ namespace ParaglidingSim
                                               - 6f * Mathf.Sin(_stallEntryT * 1.7f) * _stall * (1f - _backfly) * (1f - _para)
                                               - 10f * _spin
                                               + 40f * _spinExitKick * (1f - _spin)   // spin çıkışında, akım yapışınca öne atılma
-                                              + 48f * _stallExitKick * Mathf.Clamp01(1f - 1.6f * both)   // stol çıkışında sert öne atılma; simetrik fren keser
+                                              + 48f * _stallExitKick * Mathf.Clamp01(1f - 1.0f * both)   // stol çıkışında sert öne atılma; simetrik fren keser
                                               + _airPitch + 12f * air.turbulence * gustPitch;
             }
 
             // --- Dönüş: fren farkı + ağırlık kaydırma yatış verir, yatış dönüş hızını belirler ---
             // Ağırlık tek başına yumuşak döndürür; asıl yatışı fren farkı verir.
-            float steer = Mathf.Clamp((right - left) + 0.45f * _wing.extraWeightShift, -1f, 1f)
+            // Pilot derin fren çektiği yana kendiliğinden yatar: fren farkı %35'i geçince ağırlık o yana kaymaya başlar,
+            // %62'de (bir fren %70, öbürü dinlenme konumunda) tamdır. Böylece çubukla çekilen %70 fren, hazır
+            // hareketlerin "%70 fren + tam ağırlık" girdisiyle aynı dönüşü verir; çubuğu yana itmek gerekmez.
+            // Hafif frenle yapılan termik dönüşü (fark < %35) değişmez. Çubukla / hazır hareketle verilen ağırlık eklenir.
+            float brakeDiff = right - left;
+            float lean = Mathf.Sign(brakeDiff) * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.35f, 0.62f, Mathf.Abs(brakeDiff)));
+            float weight = Mathf.Clamp(_wing.extraWeightShift + lean, -1f, 1f);
+            float steer = Mathf.Clamp(brakeDiff + 0.45f * weight, -1f, 1f)
                           * (1f - _stall) * (1f - _spin);
             // Küçük girdilerde yumuşak, sona doğru artan yatış (üstel eğri).
             // Fren etkinliği dinamik basınçla (hızın karesiyle) artar: hızlı kanat aynı frene daha çok yatar.
@@ -958,7 +976,13 @@ namespace ParaglidingSim
             float hold = Mathf.Abs(steer);
             bool against = steer * _bank < 0f && hold > 0.15f;
             if (against || _spin > 0.05f)
-                _spiral = Mathf.Max(0f, _spiral - (0.5f + 1.2f * hold + 2f * _spin) * dt); // karşı girdi spirali çözer
+            {
+                // Karşı girdi spirali çözer, ama hemen değil: kanat enerjisini yitirene kadar dönmeyi sürdürür (tam karşı
+                // girdiyle ~3 s, hafif girdiyle ~6 s). Kılavuz: "sert karşı girdiyle çıkış saldırgan bir tırmanma ve öne
+                // atılmayla sonuçlanır": sert çıkışta kanat öne atılır, simetrik frenle yakalanmalıdır.
+                _spiral = Mathf.Max(0f, _spiral - (0.10f + 0.25f * hold + 2f * _spin) * dt);
+                if (against && hold > 0.5f) _spinExitKick = Mathf.Max(_spinExitKick, 0.75f * hold * _spiral);
+            }
             // Spiral yalnızca güçlü ve tutulan girdiyle derinleşir; termik dönüşündeki orta girdi
             // (yatış 20-35°) sabit bir dönüş verir, kendiliğinden spirale dönmez.
             else if (hold > 0.58f && diffBrake > 0.35f && Mathf.Abs(_bank) > 22f && _stall < 0.1f)
@@ -970,7 +994,7 @@ namespace ParaglidingSim
             else if (_spiral > 0.90f && hold < 0.15f)
                 _spiral = Mathf.Max(0f, _spiral - 0.01f * dt);
             else
-                _spiral = Mathf.Max(0f, _spiral - (hold < 0.10f ? 0.30f : 0.12f) * dt);
+                _spiral = Mathf.Max(0f, _spiral - (hold < 0.10f ? 0.18f : 0.10f) * dt);
             if (_spiral > 0.001f)
             {
                 float dirSign = Mathf.Abs(_bank) > 1f ? Mathf.Sign(_bank) : Mathf.Sign(steer);

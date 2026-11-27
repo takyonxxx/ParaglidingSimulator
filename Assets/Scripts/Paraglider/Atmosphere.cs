@@ -83,7 +83,12 @@ namespace ParaglidingSim
         public const float DefaultStartHour = 13f;
         public static float StartHour = DefaultStartHour;
         /// <summary>Rüzgârın estiği yön (derece, kuzeyden saat yönünde; 300 = kuzeybatıdan).</summary>
-        public static float WindFromDeg = 300f;
+        /// <summary>
+        /// Varsayılan rüzgâr: denizden (batı - güneybatı, 260°). Ölüdeniz'de yaz günü 13:00-14:00 arasında deniz
+        /// meltemi eser; 1700 m pisti de bu yöne (265°) bakar.
+        /// </summary>
+        public const float DefaultWindFromDeg = 260f;
+        public static float WindFromDeg = DefaultWindFromDeg;
         public static float WindKmh = 12f;
         /// <summary>
         /// Rüzgâr darbeliliği 0..1 (panel sürgüsü). 0 = düzgün esen rüzgâr; arttıkça rüzgâr hızı saniyeler
@@ -165,10 +170,25 @@ namespace ParaglidingSim
 
         public static readonly List<Thermal> Thermals = new List<Thermal>();
 
-        /// <summary>Bulut tabanı (m, deniz seviyesinden). Babadağ zirvesinin (1937 m) üstündedir; öğleden sonra yükselir.</summary>
+        /// <summary>
+        /// Kıyıdaki bulut tabanı (m, deniz seviyesinden). Babadağ zirvesinin (1937 m) üstündedir; öğleden sonra
+        /// yükselir: 10:00'da 2500 m, 13:00'te 2800 m, 17:00'de 3200 m. İç kesimlerde daha yüksektir (CloudBaseAt).
+        /// </summary>
         public static float CloudBase
         {
-            get { return 2350f + 90f * Mathf.Clamp(TimeOfDay - 10f, 0f, 7f); }
+            get { return 2500f + 100f * Mathf.Clamp(TimeOfDay - 10f, 0f, 7f); }
+        }
+
+        /// <summary>
+        /// (x, z) noktasının üstündeki bulut tabanı. Deniz havası nemlidir, taban kıyıda alçaktır; içerilere doğru
+        /// hava kurur ve taban yükselir: kıyıdan kuzeydoğuya (iç kesime) doğru ~9 km'de +800 m. Öğleden sonra iç
+        /// kesimde 3600-4000 m'ye çıkar (üst sınır 4000 m). Değerler kural olarak seçildi, ölçüm değildir.
+        /// </summary>
+        public static float CloudBaseAt(float x, float z)
+        {
+            // İç kesim yönü: kuzeydoğu (deniz batı - güneybatıdadır).
+            float inland = Mathf.Clamp01((0.64f * x + 0.77f * z + 3000f) / 9000f);
+            return Mathf.Min(4000f, CloudBase + 800f * inland);
         }
 
         /// <summary>Termik gücünün günün saatine göre çarpanı: 09:30'da başlar, 14:30'da en güçlü, 19:30'da biter.</summary>
@@ -227,7 +247,7 @@ namespace ParaglidingSim
         /// </summary>
         public static float RadiusAt(Thermal t, float zrel)
         {
-            float top = Mathf.Max(200f, CloudBase - t.source.y);
+            float top = Mathf.Max(200f, CloudBaseAt(t.source.x, t.source.z) - t.source.y);
             float f = Mathf.Clamp01(zrel / top);
             // Bulut tabanına yaklaşırken termik yayılır ve bulutun altını kaplar.
             float bulge = Mathf.Clamp01((f - 0.70f) / 0.30f);
@@ -317,7 +337,7 @@ namespace ParaglidingSim
                     if (t.activity < 0.02f) continue;
                     float zrel = p.y - t.source.y;
                     if (zrel < 0f) continue;
-                    float top = Mathf.Max(200f, cloudBase - t.source.y);
+                    float top = Mathf.Max(200f, AirModel.CloudBaseAt(t.source.x, t.source.z) - t.source.y);
                     // Kaldırma bulut tabanında bitmez: bulutun içinde, kalınlığının büyük kısmı boyunca zayıflayarak sürer.
                     float inCloud = Mathf.Max(150f, 0.8f * t.cloudHeight * t.cloudTall);
                     if (zrel > top + inCloud) continue;
@@ -836,7 +856,7 @@ namespace ParaglidingSim
             }
             // İç içe üç kabuk: üst üste binen soluk katmanlar kenarı yumuşak, ortası koyu bir bulut gibi
             // görünür. Yarıçap açıya ve yüksekliğe göre düzensizdir.
-            float top = Mathf.Max(200f, AirModel.CloudBase - t.source.y);
+            float top = Mathf.Max(200f, AirModel.CloudBaseAt(t.source.x, t.source.z) - t.source.y);
             float[] shell = { 0.42f, 0.78f, 1.12f };
             int per = (rings + 1) * seg;
             Vector3[] v = new Vector3[per * shell.Length];
@@ -1206,9 +1226,9 @@ namespace ParaglidingSim
                 }
                 if (t.cloud != null)
                 {
-                    float top = Mathf.Max(200f, cloudBase - t.source.y);
+                    float top = Mathf.Max(200f, AirModel.CloudBaseAt(t.source.x, t.source.z) - t.source.y);
                     Vector3 p = AirModel.Center(t, top);
-                    p.y = cloudBase;
+                    p.y = AirModel.CloudBaseAt(t.source.x, t.source.z);
                     t.cloud.position = p;
                     // Bulut termiği gecikmeyle izler: termik çalıştıkça dakikalar içinde büyür, termik
                     // sönünce hemen kaybolmaz, yavaşça dağılır. Yatayda genişler, dikeyde gücüne göre kabarır.
@@ -1254,7 +1274,7 @@ namespace ParaglidingSim
             for (int i = 0; i < _extraClouds.Count; i++)
             {
                 Vector3 p = _extraClouds[i].position;
-                p.y = cloudBase + 40f * Mathf.Sin(i * 1.7f);
+                p.y = AirModel.CloudBaseAt(p.x, p.z) + 40f * Mathf.Sin(i * 1.7f);
                 _extraClouds[i].position = p;
                 _extraClouds[i].localScale = extraScale;
             }
@@ -1279,7 +1299,7 @@ namespace ParaglidingSim
                 Vector3 cpos = _driftClouds[i].position + w * Time.deltaTime;
                 if (cpos.x > wrap) cpos.x -= 2f * wrap; else if (cpos.x < -wrap) cpos.x += 2f * wrap;
                 if (cpos.z > wrap) cpos.z -= 2f * wrap; else if (cpos.z < -wrap) cpos.z += 2f * wrap;
-                cpos.y = cloudBase + 25f * Mathf.Sin(i * 2.3f);
+                cpos.y = AirModel.CloudBaseAt(cpos.x, cpos.z) + 25f * Mathf.Sin(i * 2.3f);
                 _driftClouds[i].position = cpos;
             }
 

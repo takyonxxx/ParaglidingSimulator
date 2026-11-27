@@ -399,10 +399,18 @@ namespace ParaglidingSim
                     else
                     {
                         float e = Ease((_t - tRel) / 0.5f);
-                        _wing.leftBrake = Mathf.Lerp(1f, _savedLeft, e);
-                        _wing.rightBrake = Mathf.Lerp(1f, _savedRight, e);
+                        // Kurtarma freni: pilot frenleri bırakır, kanat öne atılırken simetrik frenle yakalar ve
+                        // yeniden bırakır. Yakalanan kanat pilotun üstünde kalır; yakalanmazsa önüne dalar.
+                        float grab = 0f;
+                        if (autoRecovery)
+                        {
+                            float catchT = (_t - tRel - 0.35f) / 1.1f;
+                            grab = (0.40f + 0.25f * _level) * Mathf.Clamp01(Mathf.Sin(Mathf.PI * Mathf.Clamp01(catchT)) * 1.6f);
+                        }
+                        _wing.leftBrake = Mathf.Max(Mathf.Lerp(1f, _savedLeft, e), grab);
+                        _wing.rightBrake = Mathf.Max(Mathf.Lerp(1f, _savedRight, e), grab);
                         s = 1f - Ease((_t - tRel) / 0.9f);
-                        if (_t < tDone + 0.35f) pitchT = 62f * _level;                 // sert öne atılma
+                        if (_t < tDone + 0.35f) pitchT = (autoRecovery ? 28f : 62f) * _level;   // öne atılma (frenle yakalanırsa küçük)
                     }
                     st.stall = _level * s;
                     st.pulse = Mathf.Sin(_t * 9f) * s;
@@ -410,7 +418,8 @@ namespace ParaglidingSim
                     sinkT = 9.5f * _level * s;
                     omega = 3.0f;
                     zeta = 0.28f;
-                    if (_t > tDone + 0.35f && Settled())
+                    // Kurtarma freni bitmeden (bırakmadan ~1,5 s sonra) hareket kapatılmaz.
+                    if (_t > tDone + (autoRecovery ? 0.65f : 0.35f) && Settled())
                     {
                         Recover();
                     }

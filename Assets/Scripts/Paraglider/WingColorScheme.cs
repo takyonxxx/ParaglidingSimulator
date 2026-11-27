@@ -95,7 +95,7 @@ namespace ParaglidingSim
             new OzoneColour("G", "Yeşil", 70, 170, 80),
         };
 
-        public const string DefaultReserve = "O";
+        public const string DefaultReserve = "W";
         public static OzoneColour GetReserve(string code) { return Find(Reserve, code, DefaultReserve); }
 
         public static OzoneColour GetZone1(string code) { return Find(Zone1, code, StandardZone1); }

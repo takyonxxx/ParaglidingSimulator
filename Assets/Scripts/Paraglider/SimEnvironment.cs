@@ -166,7 +166,7 @@ namespace ParaglidingSim
         {
             if (grid == null || n < 2 || grid.Length < n * n) return;
             // Veride deniz 0 m düzdür: deniz yüzeyinin altına alınır ki deniz ağı çizilsin, etek çizilmesin.
-            for (int i = 0; i < n * n; i++) if (grid[i] < 0.6f) grid[i] = -12f;
+            for (int i = 0; i < n * n; i++) if (grid[i] < 0.6f) grid[i] = -30f;
             _far = grid;
             _farN = n;
         }
@@ -560,9 +560,9 @@ namespace ParaglidingSim
         static void BuildSea()
         {
             Material wm = WaterMaterial();
-            if (wm.HasProperty("_Deep")) wm.SetColor("_Deep", new Color(0.02f, 0.19f, 0.42f));
-            if (wm.HasProperty("_Shallow")) wm.SetColor("_Shallow", new Color(0.10f, 0.66f, 0.70f));
-            const int g = 200;
+            if (wm.HasProperty("_Deep")) wm.SetColor("_Deep", new Color(0.02f, 0.17f, 0.46f));
+            if (wm.HasProperty("_Shallow")) wm.SetColor("_Shallow", new Color(0.08f, 0.70f, 0.76f));
+            const int g = 400;                              // 30 m: kıyıdaki derinlik (renk) geçişi arazi ızgarasıyla aynı incelikte
             float half = TerrainSize * 0.5f, st = TerrainSize / g;
             var v = new System.Collections.Generic.List<Vector3>((g + 1) * (g + 1) + 16);
             var col = new System.Collections.Generic.List<Color>((g + 1) * (g + 1) + 16);

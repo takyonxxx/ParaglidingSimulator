@@ -147,6 +147,14 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
   ilerleyince (ya da saat sürgüsü oynayınca) `BuildThermals(true)` kaynakları o anki güneşle yeniden seçer;
   `MergeThermals` yerinde kalanı korur, seçilmeyeni söndürüp (45 s + bulutun dağılması) yeni kaynağa taşır
   (`Thermal.fade / retiring / hasNext`). Hiçbir termik çalışırken yer değiştirmez.
+- Bulut tabanı konuma bağlı (`AirModel.CloudBaseAt`): kıyıda 2500-3200 m (saate göre), iç kesime (kuzeydoğu)
+  doğru +800 m, üst sınır 4000 m. Her termiğin tavanı ve bulutu kendi kaynağının üstündeki tabana göredir.
+- Çubuk ile hazır hareket aynı tepkiyi versin diye: fren farkı %35-62 arasında pilot o yana kendiliğinden
+  ağırlık verir (`lean`, `FlightSim` dönüş bölümü); hazır wingover'ın ritmi uçuş modelinin sarkaç frekansını
+  kullanır (beden boyu). Çubuk eğrisi (expo) duruyor: %70 fren için çubuk ~%84 çekilmeli.
+- Kurtarma zorlaştırıldı (kullanıcı: "fren basınca hemen düzeliyor"): stol çıkışında erken / fazla fren yeniden
+  stol; öne atılma frenle daha yavaş söner; spin çıkışı için fren %25'in altına, dönüş daha geç durur; spiral
+  karşı girdiyle 3-6 s'de çözülür, sert çıkış öne atılma yapar. Katsayılar tahmin, pilot onayı bekliyor.
 - `MiniMap.cs`: panelde "Harita" düğmesi; sağda 300 px, kuzey yukarı, uzak uydu dokusundan 12 x 12 km,
   paraşüt oku, altında enlem / boylam ve irtifa.
 - "Denize git (Belcekız)": `SimEnvironment.SeaOffBelcekiz` kumsala (36.5497 K, 29.1245 D; koordinat bellekten,
