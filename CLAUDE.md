@@ -192,3 +192,42 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
 - Halat, direk ve binalarla çarpışma yok. Suya iniş normal iniş gibi işlenir (toz çıkar).
 - Fizik katsayılarının çoğu elle ayarlanmış tahmindir; yalnızca trim hızı ve süzülüş oranı gerçek bir uçuş kaydıyla
   karşılaştırıldı.
+
+## VR: Meta Quest 2 / 3 (1. aşama; derlenmedi, gözlükte görülmedi)
+
+- Hedef: gözlükte bağımsız APK, el takibi + kumanda yedeği, menü gözlükte.
+- Gözlükteki arayüz `VRMenu.cs` (ana derlemede, XR'a bağlı değil; el bilgisi `VRBridge` üzerinden): koltuğa bağlı
+  gösterge (her zaman), dokunmatik menü (Uçuş / Hareketler / Hava / Kanat; sürgü yerine - / + düğmeleri) ve harita.
+  Düğmeye parmak ucu (ya da kumanda ucu) yüzeyden geçince basılır; menü açıkken eller fren sayılmaz.
+  Gölgelendirici `Resources/Paraglider/VRPanel.shader`, yazılar eski `TextMesh` (yerleşik `LegacyRuntime.ttf`).
+  Eksik: beden / renk seçimi, yardım penceresi, rüzgâr ve termik kadranları. Panel konumları ve ölçüleri tahmindir.
+  Menüye yeni eklenen yazıların İngilizcesi `Loc.cs` içinde yok (Türkçe kalır).
+- `Assets/Scripts/VRBridge/` (`ParaglidingSim.VRBridge`): statik `VRBridge` köprüsü. `Assets/Scripts/ParagliderVR/`
+  (`ParaglidingSim.VR`): `VRRig`. XR Hands paketi varsa `PG_XR_HANDS` tanımlanır; yoksa yalnız kumanda çalışır.
+  Paket sürümleri `manifest.json` içine yazılmadı; kullanıcı Package Manager'dan kurar (OpenXR Plugin, XR Hands).
+- Kamera `ParagliderWing.PilotEyeWorld` noktasına oturur, pilot gövdesi gizlenir (`showPilot = false`).
+- Fren = baş yüksekliği - el yüksekliği: `clamp01((fark - 0.05) / 0.55)`, eğri yok. Ağırlık = başın yana eğilmesi.
+  Sağ çubuk = hızlandırıcı, A = başlat / durdur, sol Y ya da iki eli 1 sn birleştirmek = menü, sol X = yeniden ortala.
+  Bu eşikler tahmindir, gözlükte ayarlanmalı.
+- Beş gölgelendiriciye tek geçişli stereo makroları eklendi. Uydu parça önbelleği biçimden bağımsız (`.fmt` yan dosyası;
+  Quest'te ETC2 / ASTC). `BuildTools.BuildQuest` (menü ya da `Logs/BuildQuestRequest.flag`) -> `Build/ParaglidingSimQuest.apk`.
+- Açık: Quest'te bellek ve kare hızı (16 uydu parçası, 52 km etek, bulutlar), çalışma anında `Texture2D.Compress`'in
+  Android'de ne ürettiği, gözlükte yükleme ilerleme yazısının (IMGUI) görünmemesi.
+
+## Güneş ışığı ve bulut gölgeleri (oyunda görülmedi)
+
+- Kullanıcı görüntüyü soluk buldu; güneş alan yer ile gölgenin ayrılmasını ve bulut gölgelerini istedi (termik arayan
+  pilot için). `TerrainHaze`: gök ışığı düşürüldü, güneş güçlendirildi, uydu dokusunun doygunluğu 1.22, yakın pus 0.50.
+- Bulut gölgesi artık gerçek bulutlardan gelir: `Atmosphere.UpdateCloudShadows` en yakın 64 bulutu (termik bulutları +
+  sürüklenen kümülüsler) `_PgClouds` dizisine yazar (x, taban, z, yarıçap); arazi ve deniz gölgelendiricileri noktadan
+  güneşe doğru bulut tabanına çıkıp bakar (`pgCloudShadow`; mobilde 24 bulut). Eski gürültü lekeleri yalnızca kapalı havada.
+- Termik gücü bulut gölgesinden etkilenmez (yalnızca görüntü); istenirse eklenebilir.
+
+## Android telefon / tablet (derlenmedi, aygıtta görülmedi)
+
+- `BuildTools.BuildAndroid` (menü ya da `Logs/BuildAndroidRequest.flag`) -> `Build/ParaglidingSimAndroid.apk`; yatay ekran,
+  XR "Initialize on Startup" yansıma ile kapatılır (Quest derlemesi geri açar). Etkin platform Android'e geçer.
+- `ParagliderShowcaseUI.TouchMode` (mobil + dokunmatik + gözlük yok): arayüz ölçeği 720 satır (`GuiScale`), sanal çubuklar
+  büyür ve ekranın iki yanına alınır (`StickLayout`), çok dokunuş `UpdateTouch` içinde Input System `Touchscreen` ile
+  okunur (IMGUI tek dokunuş bilir). Kamera: boş alanda tek parmak = döndür, iki parmak = yakınlaş (`OrbitCamera.TouchOrbit`).
+- Açık: panel düğmeleri IMGUI'nin dokunuşu fareye çevirmesine dayanır (aygıtta doğrulanmadı); telefonda kare hızı ve bellek.

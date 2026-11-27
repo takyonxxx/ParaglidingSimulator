@@ -19,6 +19,7 @@ Shader "ParaglidingSim/Sky"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma multi_compile_instancing        // VR: tek geçişte iki göz (stereo instancing / multiview)
             #include "UnityCG.cginc"
 
             float _HorizonPower;
@@ -31,11 +32,14 @@ Shader "ParaglidingSim/Sky"
             {
                 float4 pos : SV_POSITION;
                 float3 dir : TEXCOORD0;
+                UNITY_VERTEX_OUTPUT_STEREO
             };
 
             v2f vert(appdata_base i)
             {
                 v2f o;
+                UNITY_SETUP_INSTANCE_ID(i);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.pos = UnityObjectToClipPos(i.vertex);
                 o.dir = i.vertex.xyz;
                 return o;

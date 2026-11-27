@@ -398,6 +398,54 @@ namespace ParaglidingSim
         Material _cloudMat, _cloudBaseMat, _cloudHaloMat;
         readonly List<Transform> _extraClouds = new List<Transform>();
         readonly List<Transform> _driftClouds = new List<Transform>();
+        readonly List<float> _driftSize = new List<float>();
+        // Bulut gölgeleri: gölgelendiricilere verilen en yakın bulutlar (x, taban, z, yarıçap).
+        const int ShadowClouds = 64;
+        readonly Vector4[] _shadowClouds = new Vector4[ShadowClouds];
+        readonly List<Vector4> _shadowAll = new List<Vector4>(96);
+        static Vector3 _shadowRef;
+        static readonly System.Comparison<Vector4> ShadowNearer = (a, b) =>
+        {
+            float da = (a.x - _shadowRef.x) * (a.x - _shadowRef.x) + (a.z - _shadowRef.z) * (a.z - _shadowRef.z);
+            float db = (b.x - _shadowRef.x) * (b.x - _shadowRef.x) + (b.z - _shadowRef.z) * (b.z - _shadowRef.z);
+            return da.CompareTo(db);
+        };
+        float _shadowT;
+
+        /// <summary>
+        /// Görünen bulutların (termik bulutları ve sürüklenen kümülüsler) yerini ve yarıçapını arazi ve deniz
+        /// gölgelendiricilerine verir; gölge gerçekten bulutun altına (güneş açısına göre kaymış) düşer.
+        /// Dizi kameraya yakından uzağa sıralıdır; 64'ten fazlası (ve mobilde 24'ten fazlası) atlanır.
+        /// </summary>
+        void UpdateCloudShadows()
+        {
+            _shadowT -= Time.deltaTime;
+            if (_shadowT > 0f) return;
+            _shadowT = 0.1f;
+            _shadowAll.Clear();
+            for (int i = 0; i < AirModel.Thermals.Count; i++)
+            {
+                Thermal t = AirModel.Thermals[i];
+                if (t.cloud == null || !t.cloud.gameObject.activeSelf || t.cloudAmount < 0.08f) continue;
+                Vector3 c = t.cloud.position;
+                _shadowAll.Add(new Vector4(c.x, c.y, c.z, 0.46f * t.cloudSize * t.cloudWide));
+            }
+            for (int i = 0; i < _driftClouds.Count && i < _driftSize.Count; i++)
+            {
+                Transform d = _driftClouds[i];
+                if (d == null || !d.gameObject.activeSelf) continue;
+                float r = 0.46f * _driftSize[i] * d.localScale.x;
+                if (r < 20f) continue;
+                Vector3 c = d.position;
+                _shadowAll.Add(new Vector4(c.x, c.y, c.z, r));
+            }
+            Camera cam = Camera.main;
+            _shadowRef = cam != null ? cam.transform.position : Vector3.zero;
+            _shadowAll.Sort(ShadowNearer);
+            for (int i = 0; i < ShadowClouds; i++)
+                _shadowClouds[i] = i < _shadowAll.Count ? _shadowAll[i] : Vector4.zero;
+            Shader.SetGlobalVectorArray("_PgClouds", _shadowClouds);
+        }
         Vector3 _cloudOffset;
         float _lastWindDeg = -999f, _lastWindKmh = -999f, _lastBase = -999f;
         float _giTimer, _rebuildTimer;
@@ -1055,6 +1103,7 @@ namespace ParaglidingSim
                 Transform c = NewCloud(rng, sz, sz * Mathf.Lerp(0.22f, 0.40f, (float)rng.NextDouble()));
                 c.position = new Vector3((float)(rng.NextDouble() * 2.0 - 1.0) * inner, 0f, (float)(rng.NextDouble() * 2.0 - 1.0) * inner);
                 _driftClouds.Add(c);
+                _driftSize.Add(sz);
             }
             // Ufka doğru uzak bulutlar (yalnızca görüntü).
             float far = SimEnvironment.TerrainSize * 0.5f;
@@ -1291,7 +1340,8 @@ namespace ParaglidingSim
             Vector3 w = AirModel.WindDir * (AirModel.WindKmh / 3.6f * 1.2f + 0.6f);
             _cloudOffset -= w * Time.deltaTime;
             Shader.SetGlobalVector("_PgCloudOffset", new Vector4(_cloudOffset.x, 0f, _cloudOffset.z, 0f));
-            Shader.SetGlobalFloat("_PgCloudShadow", Mathf.Clamp01(0.35f + 0.65f * solar + 0.4f * overNow));
+            // Gölgenin koyuluğu güneşin gücüne bağlıdır: öğlen bulut gölgesi keskin, alçak güneşte soluktur.
+            Shader.SetGlobalFloat("_PgCloudShadow", Mathf.Clamp01(0.55f + 0.45f * solar + 0.4f * overNow));
             // Serpiştirilmiş küçük bulutlar da rüzgârla sürüklenir; arazinin dışına çıkan karşı kenardan geri gelir.
             float wrap = SimEnvironment.TerrainSize * 0.62f;
             for (int i = 0; i < _driftClouds.Count; i++)
@@ -1302,6 +1352,7 @@ namespace ParaglidingSim
                 cpos.y = AirModel.CloudBaseAt(cpos.x, cpos.z) + 25f * Mathf.Sin(i * 2.3f);
                 _driftClouds[i].position = cpos;
             }
+            UpdateCloudShadows();
 
             if (_vario != null)
             {

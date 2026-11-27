@@ -24,11 +24,72 @@ namespace ParaglidingSim
         public bool followHeading = true;
 
         bool _leftPan;
+        // Dokunmatik: arayüzün dışında başlayan dokunuşlar kamerayı yönetir (kimlik -> serbest mi).
+        readonly System.Collections.Generic.Dictionary<int, bool> _touchFree = new System.Collections.Generic.Dictionary<int, bool>();
+        readonly System.Collections.Generic.List<int> _touchGone = new System.Collections.Generic.List<int>();
+        readonly System.Collections.Generic.HashSet<int> _touchSeen = new System.Collections.Generic.HashSet<int>();
+        float _pinch;
+
+        /// <summary>Telefon / tablet: boş alanda tek parmak sürükle = döndür, iki parmakla aç / kapa = yakınlaş.</summary>
+        void TouchOrbit()
+        {
+            Touchscreen ts = Touchscreen.current;
+            if (ts == null || !ParagliderShowcaseUI.TouchMode)
+            {
+                _touchFree.Clear();
+                _pinch = 0f;
+                return;
+            }
+            _touchSeen.Clear();
+            int n = 0;
+            Vector2 p0 = Vector2.zero, p1 = Vector2.zero, d0 = Vector2.zero;
+            for (int i = 0; i < ts.touches.Count; i++)
+            {
+                UnityEngine.InputSystem.Controls.TouchControl t = ts.touches[i];
+                UnityEngine.InputSystem.TouchPhase phase = t.phase.ReadValue();
+                if (phase == UnityEngine.InputSystem.TouchPhase.None || phase == UnityEngine.InputSystem.TouchPhase.Ended
+                    || phase == UnityEngine.InputSystem.TouchPhase.Canceled) continue;
+                int id = t.touchId.ReadValue();
+                Vector2 pos = t.position.ReadValue();
+                _touchSeen.Add(id);
+                bool free;
+                if (!_touchFree.TryGetValue(id, out free))
+                {
+                    free = !ParagliderShowcaseUI.TouchCaptured(id) && !ParagliderShowcaseUI.OverUi(pos) && GUIUtility.hotControl == 0;
+                    _touchFree[id] = free;
+                }
+                if (!free || ParagliderShowcaseUI.TouchCaptured(id)) continue;
+                if (n == 0) { p0 = pos; d0 = t.delta.ReadValue(); }
+                else if (n == 1) p1 = pos;
+                n++;
+            }
+            _touchGone.Clear();
+            foreach (System.Collections.Generic.KeyValuePair<int, bool> kv in _touchFree)
+                if (!_touchSeen.Contains(kv.Key)) _touchGone.Add(kv.Key);
+            for (int i = 0; i < _touchGone.Count; i++) _touchFree.Remove(_touchGone[i]);
+
+            if (n == 1)
+            {
+                // Ekran çözünürlüğünden bağımsız: 1080 satırlık ekrandaki fare duyarlılığına denk.
+                float k = orbitSpeed * 1080f / Mathf.Max(480f, Screen.height);
+                yaw += d0.x * k;
+                pitch = Mathf.Clamp(pitch - d0.y * k, -85f, 85f);
+                _pinch = 0f;
+            }
+            else if (n >= 2)
+            {
+                float gap = Mathf.Max(20f, (p0 - p1).magnitude);
+                if (_pinch > 0f) distance = Mathf.Clamp(distance * _pinch / gap, minDistance, maxDistance);
+                _pinch = gap;
+            }
+            else _pinch = 0f;
+        }
         float _heading, _headingV;
 
         void LateUpdate()
         {
-            Mouse mouse = Mouse.current;
+            TouchOrbit();
+            Mouse mouse = ParagliderShowcaseUI.TouchMode ? null : Mouse.current;
             if (mouse != null)
             {
                 Vector2 delta = mouse.delta.ReadValue();

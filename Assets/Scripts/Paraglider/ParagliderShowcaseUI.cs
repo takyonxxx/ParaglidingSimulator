@@ -35,8 +35,144 @@ namespace ParaglidingSim
         [System.NonSerialized] Texture2D _swatch, _boxTex, _hudTex;
         [System.NonSerialized] bool _stylesReady;
 
+        // ---- Dokunmatik (Android telefon / tablet) ----
+        static ParagliderShowcaseUI _inst;
+        static int _touchL = -1, _touchR = -1, _touchBar = -1;
+        readonly System.Collections.Generic.HashSet<int> _knownTouches = new System.Collections.Generic.HashSet<int>();
+        readonly System.Collections.Generic.HashSet<int> _frameTouches = new System.Collections.Generic.HashSet<int>();
+
+        /// <summary>Dokunmatik ekranlı mobil aygıt (gözlük değil): sanal çubuklar parmakla, çok dokunuşla yönetilir.</summary>
+        public static bool TouchMode
+        {
+            get { return Application.isMobilePlatform && !VRBridge.Active && UnityEngine.InputSystem.Touchscreen.current != null; }
+        }
+
+        /// <summary>Arayüz ölçeği: masaüstünde 900 satıra, dokunmatikte 720 satıra göre (parmakla basılabilsin diye daha büyük).</summary>
+        public static float GuiScale
+        {
+            get { return TouchMode ? Mathf.Max(1f, Screen.height / 720f) : Mathf.Max(1f, Screen.height / 900f); }
+        }
+
+        /// <summary>Bu dokunuş bir sanal çubuğu ya da hızlandırıcı kolunu tutuyor mu (kamera onu kullanmasın)?</summary>
+        public static bool TouchCaptured(int touchId)
+        {
+            return touchId == _touchL || touchId == _touchR || touchId == _touchBar;
+        }
+
+        /// <summary>Ekran noktası (piksel, alt-sol köşeden) panelin, yardımın ya da sanal çubukların üstünde mi?</summary>
+        public static bool OverUi(Vector2 screenPos)
+        {
+            if (_inst == null) return false;
+            float scale = GuiScale;
+            Vector2 q = new Vector2(screenPos.x / scale, (Screen.height - screenPos.y) / scale);
+            if (_inst.showHelp) return true;
+            if (!_inst.showPanel) return new Rect(0f, 0f, 250f, 46f).Contains(q);
+            Vector2 a = q - new Vector2(10f, 10f);      // paneller (10, 10)'dan başlayan alanın içindedir
+            if (_inst._panelRect.Contains(a) || (_inst.showProperties && _inst._propsRect.Contains(a))) return true;
+            Vector2 cl, cr;
+            float rad;
+            Rect track;
+            StickLayout(Screen.width / scale, Screen.height / scale, out cl, out cr, out rad, out track);
+            return (q - cl).magnitude < rad * 1.5f || (q - cr).magnitude < rad * 1.5f
+                   || new Rect(track.x - 30f, track.y - 20f, track.width + 60f, track.height + 40f).Contains(q);
+        }
+
+        /// <summary>
+        /// Sanal çubukların ve hızlandırıcı kolunun yeri. Masaüstünde ekranın alt ortasında yan yana; dokunmatikte
+        /// çubuklar büyür ve başparmakların altına, ekranın iki yanına alınır (alttaki göstergenin üstünde).
+        /// </summary>
+        static void StickLayout(float screenW, float screenH, out Vector2 cl, out Vector2 cr, out float rad, out Rect track)
+        {
+            if (TouchMode)
+            {
+                rad = 88f;
+                float cy = screenH - 96f - 16f - rad - 30f;
+                cl = new Vector2(rad + 64f, cy);
+                cr = new Vector2(screenW - rad - 64f, cy);
+                track = new Rect(screenW * 0.5f - 24f, cy - rad, 48f, rad * 2f);
+            }
+            else
+            {
+                rad = 62f;
+                float cy = screenH - 96f - 16f - rad - 34f;
+                cl = new Vector2(screenW * 0.5f - 235f, cy);
+                cr = new Vector2(screenW * 0.5f + 235f, cy);
+                track = new Rect(screenW * 0.5f - 17f, cy - rad, 34f, rad * 2f);
+            }
+        }
+
+        /// <summary>
+        /// Parmaklarla sanal çubuklar: her çubuğu ayrı bir parmak tutar (iki fren aynı anda). Çubuk bırakılınca
+        /// ortaya döner; hızlandırıcı kolu bırakıldığı yerde kalır. IMGUI yalnızca tek dokunuşu (fare gibi) bildiği
+        /// için dokunuşlar burada doğrudan okunur.
+        /// </summary>
+        void UpdateTouch()
+        {
+            UnityEngine.InputSystem.Touchscreen ts = UnityEngine.InputSystem.Touchscreen.current;
+            if (!TouchMode || ts == null || _sim == null || _sim.GamepadPresent)
+            {
+                if (_touchL >= 0 && _sim != null) _sim.virtualLeft = Vector2.zero;
+                if (_touchR >= 0 && _sim != null) _sim.virtualRight = Vector2.zero;
+                _touchL = _touchR = _touchBar = -1;
+                _knownTouches.Clear();
+                return;
+            }
+            float scale = GuiScale;
+            Vector2 cl, cr;
+            float rad;
+            Rect track;
+            StickLayout(Screen.width / scale, Screen.height / scale, out cl, out cr, out rad, out track);
+            Rect grab = new Rect(track.x - 30f, track.y - 20f, track.width + 60f, track.height + 40f);
+            _frameTouches.Clear();
+            bool seenL = false, seenR = false, seenBar = false;
+            for (int i = 0; i < ts.touches.Count; i++)
+            {
+                UnityEngine.InputSystem.Controls.TouchControl t = ts.touches[i];
+                UnityEngine.InputSystem.TouchPhase phase = t.phase.ReadValue();
+                if (phase == UnityEngine.InputSystem.TouchPhase.None) continue;
+                bool ended = phase == UnityEngine.InputSystem.TouchPhase.Ended || phase == UnityEngine.InputSystem.TouchPhase.Canceled;
+                int id = t.touchId.ReadValue();
+                Vector2 sp = t.position.ReadValue();
+                Vector2 q = new Vector2(sp.x / scale, (Screen.height - sp.y) / scale);
+                if (!ended) _frameTouches.Add(id);
+                // Yeni dokunuş: hangi kolun üstünde başladıysa onu tutar.
+                if (!ended && !_knownTouches.Contains(id))
+                {
+                    if (_touchL < 0 && (q - cl).magnitude < rad * 1.5f) _touchL = id;
+                    else if (_touchR < 0 && (q - cr).magnitude < rad * 1.5f) _touchR = id;
+                    else if (_touchBar < 0 && grab.Contains(q)) _touchBar = id;
+                }
+                if (ended) continue;
+                if (id == _touchL || id == _touchR)
+                {
+                    Vector2 v = (q - (id == _touchL ? cl : cr)) / rad;
+                    v.y = -v.y;                               // ekranda aşağı = çubuğu kendine çek = fren
+                    v = Vector2.ClampMagnitude(v, 1f);
+                    if (id == _touchL) { _sim.virtualLeft = v; seenL = true; }
+                    else { _sim.virtualRight = v; seenR = true; }
+                }
+                else if (id == _touchBar)
+                {
+                    _wing.speedBar = Mathf.Clamp01((track.yMax - q.y) / track.height);
+                    seenBar = true;
+                }
+            }
+            if (_touchL >= 0 && !seenL) { _touchL = -1; _sim.virtualLeft = Vector2.zero; }
+            if (_touchR >= 0 && !seenR) { _touchR = -1; _sim.virtualRight = Vector2.zero; }
+            if (_touchBar >= 0 && !seenBar) _touchBar = -1;
+            _knownTouches.Clear();
+            foreach (int id in _frameTouches) _knownTouches.Add(id);
+        }
+
         void Awake()
         {
+            _inst = this;
+            if (Application.isMobilePlatform)
+            {
+                // Telefon / tablet: 60 kare (Android varsayılanı 30), ekran kararmasın.
+                Application.targetFrameRate = 60;
+                Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            }
             _wing = GetComponent<ParagliderWing>();
             _man = GetComponent<WingManeuvers>();
             if (_man == null) _man = gameObject.AddComponent<WingManeuvers>();
@@ -114,6 +250,7 @@ namespace ParaglidingSim
             UnityEngine.InputSystem.Keyboard kb = UnityEngine.InputSystem.Keyboard.current;
             if (kb != null && kb.f1Key.wasPressedThisFrame) showHelp = !showHelp;
             if (kb != null && showHelp && kb.escapeKey.wasPressedThisFrame) showHelp = false;
+            UpdateTouch();
         }
 
         /// <summary>Kenarı yumuşak daire dokusu: halka (çubuk yuvası) ya da dolu (çubuk başı).</summary>
@@ -155,13 +292,17 @@ namespace ParaglidingSim
             }
             if (_ringTex == null) _ringTex = CircleTexture(128, true);
             if (_knobTex == null) _knobTex = CircleTexture(64, false);
-            const float rad = 62f;
-            float cy = screenH - 96f - 16f - rad - 34f;
-            Vector2 cl = new Vector2(screenW * 0.5f - 235f, cy);
-            Vector2 cr = new Vector2(screenW * 0.5f + 235f, cy);
+            Vector2 cl, cr;
+            float rad;
+            Rect track;
+            StickLayout(screenW, screenH, out cl, out cr, out rad, out track);
+            float cy = cl.y;
+            // Dokunmatikte çubukları parmaklar yönetir (UpdateTouch); IMGUI'nin tek dokunuşluk fare taklidi kullanılmaz.
+            bool touch = TouchMode;
             Event e = Event.current;
-            Vector2 mp = e.mousePosition;
+            Vector2 mp = touch ? new Vector2(-9999f, -9999f) : e.mousePosition;
             bool overL = (mp - cl).magnitude < rad * 1.25f, overR = (mp - cr).magnitude < rad * 1.25f;
+            if (touch) _dragStick = 0;
             if (e.type == EventType.MouseDown && (overL || overR))
             {
                 _dragStick = overL ? 1 : 2;
@@ -187,7 +328,6 @@ namespace ParaglidingSim
             }
             // Hızlandırıcı kolu: iki çubuğun ortasında dikey kol. Fareyle tutup yukarı itmek = hızlandırıcıya basmak,
             // aşağı çekmek = bırakmak; bırakılınca olduğu yerde kalır (ayak barı tutulur). Sağ tık = tamamen bırak.
-            Rect track = new Rect(screenW * 0.5f - 17f, cy - rad, 34f, rad * 2f);
             Rect grabArea = new Rect(track.x - 14f, track.y - 10f, track.width + 28f, track.height + 20f);
             bool overBar = grabArea.Contains(mp);
             if (e.type == EventType.MouseDown && overBar && _dragStick == 0)
@@ -201,8 +341,8 @@ namespace ParaglidingSim
                 _wing.speedBar = Mathf.Clamp01((track.yMax - mp.y) / track.height);
                 if (e.type == EventType.MouseDrag) e.Use();
             }
-            if (e.rawType == EventType.MouseUp) _dragBar = false;
-            _stickHot = overL || overR || _dragStick != 0 || overBar || _dragBar;
+            if (e.rawType == EventType.MouseUp || touch) _dragBar = false;
+            _stickHot = overL || overR || _dragStick != 0 || overBar || _dragBar || (touch && (_touchL >= 0 || _touchR >= 0 || _touchBar >= 0));
 
             {
                 float bar = Mathf.Clamp01(_wing.speedBar);
@@ -220,11 +360,11 @@ namespace ParaglidingSim
                 GUI.DrawTexture(new Rect(track.x - 6f, track.yMax - track.height * bar - 3f, track.width + 12f, 6f), Texture2D.whiteTexture);
                 GUI.color = old;
                 GUI.Label(new Rect(track.center.x - 80f, track.y - 20f, 160f, 16f), L.T("HIZLANDIRICI") + "  %" + Mathf.RoundToInt(bar * 100f), _hudCap);
-                GUI.Label(new Rect(track.center.x - 80f, track.yMax + 2f, 160f, 16f), "Q / E", _hudCap);
+                if (!touch) GUI.Label(new Rect(track.center.x - 80f, track.yMax + 2f, 160f, 16f), "Q / E", _hudCap);
             }
 
-            DrawStick(cl, rad, _sim.StickLeft, L.T("SOL FREN"), _wing.leftBrake, _pinLeft, "W / S");
-            DrawStick(cr, rad, _sim.StickRight, L.T("SAĞ FREN"), _wing.rightBrake, _pinRight, "↑ / ↓");
+            DrawStick(cl, rad, _sim.StickLeft, L.T("SOL FREN"), _wing.leftBrake, _pinLeft, touch ? "" : "W / S");
+            DrawStick(cr, rad, _sim.StickRight, L.T("SAĞ FREN"), _wing.rightBrake, _pinRight, touch ? "" : "↑ / ↓");
         }
 
         void DrawStick(Vector2 c, float rad, Vector2 value, string label, float brake, bool pinned, string keys)
@@ -628,7 +768,7 @@ namespace ParaglidingSim
             if (_wing == null) return;
             EnsureStyles();
 
-            float scale = Mathf.Max(1f, Screen.height / 900f);
+            float scale = GuiScale;
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
             float screenW = Screen.width / scale;
             float screenH = Screen.height / scale;
@@ -676,7 +816,7 @@ namespace ParaglidingSim
         /// Kanadı Belcekız kumsalının ~200 m açığına, denizden 1000 m yüksekliğe, kıyıya paralel (plaj sağda) koyar (deniz üstü
         /// manevra çalışması için). Yükseklik sürgüsü de 1000 m olur: "Dön" aynı yere, aynı yüksekliğe geri koyar.
         /// </summary>
-        void GoToSea()
+        public void GoToSea()
         {
             if (_sim == null) return;
             Vector3 point, toShore;
@@ -713,7 +853,7 @@ namespace ParaglidingSim
         /// (kanat termiğin kara tarafına, denize dönük yerleştirilir). Yükseklik termiğin orta kesimidir; arazinin
         /// en az 150 m üstünde kalır. Çalışan termik yoksa en yakın kaynağa gider.
         /// </summary>
-        void GoToThermal()
+        public void GoToThermal()
         {
             if (_sim == null || AirModel.Thermals.Count == 0) return;
             Vector3 here = _sim.transform.position;
@@ -1178,6 +1318,13 @@ namespace ParaglidingSim
             AirModel.VarioSound = GUILayout.Toggle(AirModel.VarioSound, L.T(" Vario sesi"));
             AirModel.WindSound = GUILayout.Toggle(AirModel.WindSound, L.T(" Rüzgâr sesi"));
             GUILayout.EndHorizontal();
+            // Yüzey ayrıntısı: en yüksekte bütün harita en keskin uydu görüntüsüyle (zoom 18) iner. Sonraki açılışta
+            // geçerli olur; ilk açılışta indirme ve işleme uzun sürer (bir kez), ekran kartında ~700 MB yer tutar.
+            bool hiNow = SatelliteTiles.NextQuality >= 1;
+            bool hiNew = GUILayout.Toggle(hiNow, L.T(" Yüzey ayrıntısı en yüksek (uydu, bütün harita)"));
+            if (hiNew != hiNow) SatelliteTiles.NextQuality = hiNew ? 1 : 0;
+            if (SatelliteTiles.NextQuality != SatelliteTiles.Quality)
+                GUILayout.Label(L.T("Yeniden başlatınca geçerli olur; ilk açılışta indirme uzun sürer."), _warn);
 
             // Kanat ve harness: yalnızca uçuşu ilgilendiren temel değerler.
             GUILayout.Space(4f);

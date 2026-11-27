@@ -22,6 +22,7 @@ Shader "ParaglidingSim/SoftCloud"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma multi_compile_instancing        // VR: tek geçişte iki göz (stereo instancing / multiview)
             #include "UnityCG.cginc"
 
             fixed4 _Color;
@@ -47,11 +48,14 @@ Shader "ParaglidingSim/SoftCloud"
                 float3 n : TEXCOORD0;
                 float3 v : TEXCOORD1;
                 float3 wp : TEXCOORD2;
+                UNITY_VERTEX_OUTPUT_STEREO
             };
 
             v2f vert(appdata_base i)
             {
                 v2f o;
+                UNITY_SETUP_INSTANCE_ID(i);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.pos = UnityObjectToClipPos(i.vertex);
                 float3 wp = mul(unity_ObjectToWorld, i.vertex).xyz;
                 o.n = UnityObjectToWorldNormal(i.normal);

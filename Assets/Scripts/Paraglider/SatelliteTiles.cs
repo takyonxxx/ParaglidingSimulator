@@ -74,9 +74,41 @@ namespace ParaglidingSim
             return false;
         }
 
+        // ---- Yüzey ayrıntısı ayarı (panelden): 0 = normal (harita zoom 17, yalnız pist ve iniş alanı zoom 18),
+        // 1 = en yüksek (bütün harita zoom 18, ~0,37 m/piksel doku). Zoom 18 kaynağın (Esri, bu bölgede ~0,5 m)
+        // gerçek çözünürlüğüdür; daha ötesi yalnızca büyütülmüş aynı görüntü olur. Ayar açılışta bir kez okunur
+        // (önbellek dosya adları buna bağlıdır); değişiklik sonraki açılışta geçerli olur.
+        const string QualityKey = "PgSurfaceQuality";
+        static int _quality = -1;
+        /// <summary>Bu oturumda geçerli olan yüzey ayrıntısı.</summary>
+        public static int Quality
+        {
+            get
+            {
+                if (_quality < 0) _quality = Mathf.Clamp(PlayerPrefs.GetInt(QualityKey, 0), 0, 1);
+                return _quality;
+            }
+        }
+        /// <summary>Sonraki açılışta geçerli olacak yüzey ayrıntısı (panel bunu değiştirir).</summary>
+        public static int NextQuality
+        {
+            get { return Mathf.Clamp(PlayerPrefs.GetInt(QualityKey, 0), 0, 1); }
+            set
+            {
+                int q = Quality;    // bu oturumun değeri önce sabitlensin
+                PlayerPrefs.SetInt(QualityKey, Mathf.Clamp(value, 0, 1));
+                PlayerPrefs.Save();
+            }
+        }
+
+        static bool SharpChunk(int index)
+        {
+            return Quality >= 1 || IsDetailChunk(index);
+        }
+
         static int ChunkZoom(int index)
         {
-            return IsDetailChunk(index) ? DetailZoom : MapZoom;
+            return SharpChunk(index) ? DetailZoom : MapZoom;
         }
 
         /// <summary>
@@ -85,7 +117,7 @@ namespace ParaglidingSim
         /// </summary>
         static int ChunkSize(int index)
         {
-            int size = IsDetailChunk(index) ? 8192 : 4096;
+            int size = SharpChunk(index) ? 8192 : 4096;
             return StrongMachine() ? size : size / 2;
         }
 
@@ -154,7 +186,13 @@ namespace ParaglidingSim
                 {
                     try
                     {
-                        tex = new Texture2D(size, size, TextureFormat.DXT1, true);
+                        // Sıkıştırma biçimi platforma göre değişir (PC: DXT1, Quest: ETC2 / ASTC); yanındaki .fmt
+                        // dosyasında yazar. Dosya yoksa eski (DXT1) önbellektir.
+                        TextureFormat fmt = TextureFormat.DXT1;
+                        byte[] fmtRaw = ReadQuiet(ChunkPath(i) + ".fmt");
+                        int fmtInt;
+                        if (fmtRaw != null && int.TryParse(System.Text.Encoding.ASCII.GetString(fmtRaw), out fmtInt)) fmt = (TextureFormat)fmtInt;
+                        tex = new Texture2D(size, size, fmt, true);
                         tex.LoadRawTextureData(raw);
                         tex.Apply(false, true);
                         Setup(tex, "TerrainSatellite" + i);
@@ -548,7 +586,11 @@ namespace ParaglidingSim
                     // Sıkıştırılmış (DXT1) doku: ekran kartında sekizde bir yer tutar ve sonraki açılışta çözme gerektirmez.
                     // Yüksek kaliteli sıkıştırma: hızlısı 4 x 4 piksellik bloklar bırakıyordu.
                     tex.Compress(true);
-                    if (tex.format == TextureFormat.DXT1) WriteQuiet(ChunkPath(ci), tex.GetRawTextureData());
+                    if (tex.format != TextureFormat.RGB24)
+                    {
+                        WriteQuiet(ChunkPath(ci), tex.GetRawTextureData());
+                        WriteQuiet(ChunkPath(ci) + ".fmt", System.Text.Encoding.ASCII.GetBytes(((int)tex.format).ToString()));
+                    }
                     tex.Apply(false, true);
                     Setup(tex, "TerrainSatellite" + ci);
                     SimEnvironment.SetTerrainTexture(SimEnvironment.TerrainMats[ci], tex, Vector2.one, Vector2.zero, DetailNoise);
@@ -556,6 +598,15 @@ namespace ParaglidingSim
                 }
             SimEnvironment.SatelliteLoaded = true;
             _attribution = true;
+        }
+
+        /// <summary>İndirme durumu (boş = iş yok); gözlükteki gösterge bunu okur (IMGUI orada çizilmez).</summary>
+        public static string StatusText = "";
+
+        void LateUpdate()
+        {
+            if (_statusUntil > 0f && Time.realtimeSinceStartup > _statusUntil) { _status = ""; _statusUntil = -1f; }
+            StatusText = _status;
         }
 
         void OnGUI()

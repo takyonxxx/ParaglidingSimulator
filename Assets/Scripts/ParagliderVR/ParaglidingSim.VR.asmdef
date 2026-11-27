@@ -1,0 +1,23 @@
+{
+    "name": "ParaglidingSim.VR",
+    "rootNamespace": "ParaglidingSim",
+    "references": [
+        "ParaglidingSim.VRBridge",
+        "Unity.XR.Hands"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.xr.hands",
+            "expression": "1.1.0",
+            "define": "PG_XR_HANDS"
+        }
+    ],
+    "noEngineReferences": false
+}

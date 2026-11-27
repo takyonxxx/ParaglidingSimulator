@@ -67,7 +67,7 @@ namespace ParaglidingSim
                 _centre.alignment = TextAnchor.MiddleCenter;
             }
             // Ana arayüzle aynı ölçek (yüksek çözünürlükte büyür); konumlar ölçeklenmiş ekran genişliğine göredir.
-            float scale = Mathf.Max(1f, Screen.height / 900f);
+            float scale = ParagliderShowcaseUI.GuiScale;
             Matrix4x4 baseMatrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
             GUI.matrix = baseMatrix;
             float screenW = Screen.width / scale;

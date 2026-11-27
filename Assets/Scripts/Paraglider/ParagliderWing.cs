@@ -249,6 +249,18 @@ namespace ParaglidingSim
         const float PilotRollDeg = 12f;
         const float PilotShiftM = 0.07f;
 
+        /// <summary>
+        /// Pilotun göz noktası (dünya uzayı): başın merkezinin biraz önü. VR kamerası buraya oturtulur.
+        /// </summary>
+        public Vector3 PilotEyeWorld
+        {
+            get
+            {
+                Vector3 headL = HarnessPoint(PilotHeadT, PilotHeadRef, 0f);
+                return transform.TransformPoint(PilotToWing(headL + HarnessUp * 0.03f + HarnessDir * 0.09f));
+            }
+        }
+
         Vector3 PilotToWing(Vector3 p)
         {
             float ws = WeightShift;

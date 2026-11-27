@@ -589,6 +589,18 @@ namespace ParaglidingSim
         {
             if (!Application.isPlaying || _wing == null) return;
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
+            // VR: kamera pilotun gözüne oturur (VRRig bu konumu okur); gözlük etkinken pilot gövdesi gizlenir
+            // (kamera kaskın içinde kalmasın), başlat / durdur isteği ve kumanda çubuğundan hızlandırıcı uygulanır.
+            VRBridge.SeatPosition = _wing.PilotEyeWorld;
+            VRBridge.SeatRotation = transform.rotation;
+            VRBridge.HasSeat = true;
+            if (VRBridge.Active)
+            {
+                if (_wing.showPilot) _wing.showPilot = false;
+                if (VRBridge.ToggleRequest) Toggle();
+                _wing.speedBar = Mathf.Clamp01(_wing.speedBar + 0.6f * VRBridge.SpeedBarRate * dt);
+            }
+            VRBridge.ToggleRequest = false;
             ReadGamepad(dt);
             if (!running)
             {
@@ -1189,7 +1201,9 @@ namespace ParaglidingSim
             {
                 float shiftLeft = StickBrake(ls.x);
                 float shiftRight = StickBrake(-rs.x);
-                _wing.extraWeightShift = Mathf.MoveTowards(_wing.extraWeightShift, shiftRight - shiftLeft, 2.2f * Mathf.Clamp(response, 0.4f, 1.6f) * dt);
+                // VR'da ağırlık başın yana eğilmesinden gelir.
+                float shiftTarget = VRBridge.Active ? VRBridge.WeightShift : shiftRight - shiftLeft;
+                _wing.extraWeightShift = Mathf.MoveTowards(_wing.extraWeightShift, shiftTarget, 2.2f * Mathf.Clamp(response, 0.4f, 1.6f) * dt);
             }
 
             // Çubuk ortadan ileri itilirse eller daha da yukarı kalkar (fren tamamen boş).
@@ -1199,6 +1213,13 @@ namespace ParaglidingSim
             if (autoCtl)
             {
                 // Frenleri RunAuto yönetiyor.
+            }
+            else if (VRBridge.Active && VRBridge.BrakesValid)
+            {
+                // VR: frenler doğrudan ellerin yüksekliğidir (eğri yok): el nerede ise fren orada.
+                _wing.leftBrake = Mathf.MoveTowards(_wing.leftBrake, VRBridge.LeftBrake, 6f * dt);
+                _wing.rightBrake = Mathf.MoveTowards(_wing.rightBrake, VRBridge.RightBrake, 6f * dt);
+                _padLeft = _padRight = true;
             }
             else if (running)
             {

@@ -561,7 +561,7 @@ namespace ParaglidingSim
         {
             Material wm = WaterMaterial();
             if (wm.HasProperty("_Deep")) wm.SetColor("_Deep", new Color(0.02f, 0.17f, 0.46f));
-            if (wm.HasProperty("_Shallow")) wm.SetColor("_Shallow", new Color(0.08f, 0.70f, 0.76f));
+            if (wm.HasProperty("_Shallow")) wm.SetColor("_Shallow", new Color(0.17f, 0.58f, 0.64f));
             const int g = 400;                              // 30 m: kıyıdaki derinlik (renk) geçişi arazi ızgarasıyla aynı incelikte
             float half = TerrainSize * 0.5f, st = TerrainSize / g;
             var v = new System.Collections.Generic.List<Vector3>((g + 1) * (g + 1) + 16);
@@ -1890,7 +1890,7 @@ namespace ParaglidingSim
                 for (int i = 0; i < loop; i++)
                 {
                     int a = r * loop + i, b = r * loop + (i + 1) % loop, c = a + loop, d = b + loop;
-                    if (v[a].y < -1f && v[b].y < -1f && v[c].y < -1f && v[d].y < -1f) continue;
+                    if (v[a].y < -9f && v[b].y < -9f && v[c].y < -9f && v[d].y < -9f) continue;   // deniz sığlıkta saydam: 9 m'den sığ dip çizilir
                     trl.Add(a); trl.Add(c); trl.Add(b); trl.Add(b); trl.Add(c); trl.Add(d);
                 }
             Mesh m = new Mesh();
@@ -1986,8 +1986,9 @@ namespace ParaglidingSim
                         for (int jx = 0; jx < per; jx++)
                         {
                             int a = jz * m + jx, b = a + 1, c = a + m, d = c + 1;
-                            // Bütün köşeleri su altında olan kareler çizilmez (deniz saydam değildir; dip görünmez).
-                            if (verts[a].y < -1f && verts[b].y < -1f && verts[c].y < -1f && verts[d].y < -1f) continue;
+                            // Deniz kıyıya yakın sığlıkta saydamdır (uydu fotoğrafındaki gerçek su görünür, ~6 m derinlikte
+                            // tam örter): bu yüzden yalnızca bütün köşeleri 9 m'den derin olan kareler çizilmez.
+                            if (verts[a].y < -9f && verts[b].y < -9f && verts[c].y < -9f && verts[d].y < -9f) continue;
                             tris[k++] = a; tris[k++] = c; tris[k++] = b;
                             tris[k++] = b; tris[k++] = c; tris[k++] = d;
                         }
