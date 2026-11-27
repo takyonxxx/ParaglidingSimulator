@@ -18,6 +18,24 @@ namespace ParaglidingSim
         float[] _size;
         Material _mat;
         float _age, _intensity;
+        bool _water;
+
+        /// <summary>
+        /// Suya çarpma: beyaz su kütleleri yukarı ve dışa fırlar, yerçekimiyle geri düşer; ardında yüzeyde
+        /// yayılan köpük halkası kalır. point: su yüzeyindeki nokta; intensity: 0.3 (yumuşak) .. 1.5 (sert).
+        /// </summary>
+        public static void SpawnSplash(Vector3 point, float intensity)
+        {
+            Shader soft = Resources.Load<Shader>("Paraglider/SoftCloud");
+            if (soft == null) soft = Shader.Find("ParaglidingSim/SoftCloud");
+            if (soft == null || !soft.isSupported) return;
+            GameObject go = new GameObject("WaterSplash");
+            go.transform.position = point;
+            DustPuff d = go.AddComponent<DustPuff>();
+            d._intensity = Mathf.Clamp(intensity, 0.3f, 1.5f);
+            d._water = true;
+            d.Build(soft);
+        }
 
         /// <summary>point: yerdeki nokta; intensity: 0.2 (yumuşak iniş) .. 1 (sert iniş).</summary>
         public static void Spawn(Vector3 point, float intensity)
@@ -70,9 +88,18 @@ namespace ParaglidingSim
         void Build(Shader soft)
         {
             _mat = new Material(soft);
-            // Arazinin toprak rengine yakın açık kahverengi toz.
-            _mat.SetColor("_Color", new Color(0.80f, 0.71f, 0.55f, 1f));
-            _mat.SetColor("_Shade", new Color(0.56f, 0.48f, 0.37f, 1f));
+            if (_water)
+            {
+                // Köpük: beyaz, gölgesi açık mavi-yeşil.
+                _mat.SetColor("_Color", new Color(0.97f, 0.99f, 1.00f, 1f));
+                _mat.SetColor("_Shade", new Color(0.62f, 0.80f, 0.86f, 1f));
+            }
+            else
+            {
+                // Arazinin toprak rengine yakın açık kahverengi toz.
+                _mat.SetColor("_Color", new Color(0.80f, 0.71f, 0.55f, 1f));
+                _mat.SetColor("_Shade", new Color(0.56f, 0.48f, 0.37f, 1f));
+            }
             _mat.SetFloat("_Softness", 1.6f);
             _mat.SetFloat("_Opacity", 0.6f);
             _mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 8;
@@ -93,6 +120,15 @@ namespace ParaglidingSim
                 float speed = Random.Range(0.8f, 2.4f) * _intensity;
                 _velocity[i] = new Vector3(Mathf.Cos(a) * speed, Random.Range(0.4f, 1.3f) * _intensity, Mathf.Sin(a) * speed);
                 _size[i] = Random.Range(0.9f, 1.8f) * (0.5f + 0.7f * _intensity);
+                if (_water)
+                {
+                    // Yarısı yukarı fırlayan su sütunu, yarısı yüzeyde dışa yayılan köpük halkası.
+                    bool column = i % 2 == 0;
+                    float up = column ? Random.Range(3.5f, 6.5f) : Random.Range(0.6f, 1.4f);
+                    float outward = column ? Random.Range(0.4f, 1.2f) : Random.Range(2.2f, 3.6f);
+                    _velocity[i] = new Vector3(Mathf.Cos(a) * outward, up, Mathf.Sin(a) * outward) * (0.6f + 0.6f * _intensity);
+                    _size[i] = (column ? Random.Range(0.7f, 1.2f) : Random.Range(1.2f, 2.0f)) * (0.6f + 0.6f * _intensity);
+                }
                 p.transform.localPosition = new Vector3(Mathf.Cos(a) * 0.3f, 0.15f, Mathf.Sin(a) * 0.3f);
                 p.transform.localScale = Vector3.one * 0.2f;
                 _puffs[i] = p.transform;
@@ -109,12 +145,30 @@ namespace ParaglidingSim
             Vector3 wind = AirModel.Sample(transform.position + Vector3.up * 2f).wind * 0.5f;
             for (int i = 0; i < _puffs.Length; i++)
             {
+                if (_water)
+                {
+                    // Su havada asılı kalmaz: yerçekimiyle geri düşer, yüzeye değince yayılıp durur.
+                    _velocity[i].y -= 9.81f * dt;
+                    Vector3 lp = _puffs[i].localPosition + _velocity[i] * dt;
+                    if (lp.y < 0.1f)
+                    {
+                        lp.y = 0.1f;
+                        _velocity[i].y = 0f;
+                        _velocity[i].x *= Mathf.Exp(-dt / 0.6f);
+                        _velocity[i].z *= Mathf.Exp(-dt / 0.6f);
+                    }
+                    _puffs[i].localPosition = lp;
+                    float ws = _size[i] * Mathf.Lerp(0.35f, 1f, 1f - (1f - k) * (1f - k));
+                    // Yüzeye yayılan köpük yassıdır.
+                    _puffs[i].localScale = new Vector3(ws, ws * (lp.y <= 0.11f ? 0.22f : 0.9f), ws);
+                    continue;
+                }
                 _velocity[i] = Vector3.Lerp(_velocity[i], new Vector3(wind.x, 0.25f, wind.z), 1f - Mathf.Exp(-dt / 0.9f));
                 _puffs[i].localPosition += _velocity[i] * dt;
                 float s = _size[i] * Mathf.Lerp(0.25f, 1f, 1f - (1f - k) * (1f - k));
                 _puffs[i].localScale = new Vector3(s, s * 0.75f, s);
             }
-            _mat.SetFloat("_Opacity", 0.6f * Mathf.Clamp01(_intensity + 0.3f) * (1f - k) * (1f - k));
+            _mat.SetFloat("_Opacity", (_water ? 0.85f : 0.6f) * Mathf.Clamp01(_intensity + 0.3f) * (1f - k) * (1f - k));
             if (_age >= Life) Destroy(gameObject);
         }
 

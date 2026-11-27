@@ -118,7 +118,11 @@ namespace ParaglidingSim
         static int ChunkSize(int index)
         {
             int size = SharpChunk(index) ? 8192 : 4096;
-            return StrongMachine() ? size : size / 2;
+            if (StrongMachine()) return size;
+            // Orta sınıf (Quest 2 / 3, 6-8 GB): bütün parçalar 4096 (~0,73 m/piksel). Eskiden yarıya iniyordu
+            // (olağan parça 2048, ~1,5 m/piksel) ve kullanıcı gözlükte görüntüyü düşük kaliteli buldu.
+            if (SystemInfo.maxTextureSize >= 4096 && SystemInfo.systemMemorySize >= 5000) return Mathf.Min(size, 4096);
+            return size / 2;
         }
 
         static string Root()

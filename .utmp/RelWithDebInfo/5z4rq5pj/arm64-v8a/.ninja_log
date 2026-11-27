@@ -1,0 +1,19 @@
+# ninja log v5
+45	1807	8175103771345919	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	741fd2b00917d395
+14	1810	8175103771386374	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	f6f53eb7ece98c13
+63	2134	8175103774649262	GameActivity/CMakeFiles/game.dir/UGASoftKeyboard.cpp.o	b7f97d6725b69026
+28	1862	8175103771898929	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	3ea932cf7fcc0fc8
+36	1875	8175103772028208	GameActivity/CMakeFiles/game.dir/UGAInputMotionEvent.cpp.o	b8b9704b71dab3f0
+21	1957	8175103772856589	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	a2b0ebb823dcb706
+53	2217	8175103775506935	GameActivity/CMakeFiles/game.dir/UGAInput.cpp.o	e73d9511a0e6e838
+7	2327	8175103776565543	GameActivity/CMakeFiles/game.dir/UGAApplication.cpp.o	6ef07b7d41b6b8ae
+2327	2539	8175103778705561	C:/Users/turka/Desktop/ParaglidingSim/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5z4rq5pj/obj/arm64-v8a/libgame.so	4de8b8276576710
+46	1591	8175132336639635	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	741fd2b00917d395
+37	1596	8175132336707700	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	f6f53eb7ece98c13
+23	1653	8175132337304057	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	3ea932cf7fcc0fc8
+64	1699	8175132337753236	GameActivity/CMakeFiles/game.dir/UGAInputMotionEvent.cpp.o	b8b9704b71dab3f0
+14	1734	8175132338134167	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	a2b0ebb823dcb706
+76	1848	8175132339231960	GameActivity/CMakeFiles/game.dir/UGASoftKeyboard.cpp.o	b7f97d6725b69026
+55	2012	8175132340872604	GameActivity/CMakeFiles/game.dir/UGAInput.cpp.o	e73d9511a0e6e838
+7	2123	8175132341973105	GameActivity/CMakeFiles/game.dir/UGAApplication.cpp.o	6ef07b7d41b6b8ae
+2124	2276	8175132343544544	C:/Users/turka/Desktop/ParaglidingSim/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5z4rq5pj/obj/arm64-v8a/libgame.so	4de8b8276576710

@@ -100,31 +100,92 @@ namespace ParaglidingSim
         /// <summary>Harita dışını da kaplayan uydu görüntüsü (+-FarHalf karesi); henüz inmediyse null.</summary>
         public static Texture2D FarTexture { get { return _farTex; } }
         /// <summary>Kuruluk / orman gerçek uydu görüntüsünden mi okunuyor (yoksa üretilmiş kurallardan)?</summary>
-        public static bool RealLandCover { get { return _cover != null; } }
+        public static bool RealLandCover { get { return _coverForest != null; } }
 
         const int CoverN = 256;         // haritanın yüzey örtüsü ızgarası: 256 x 256 (hücre ~47 m)
         static Color32[] _cover;
 
+        static float[] _coverForest, _coverDry;
+
         /// <summary>
-        /// Uydu görüntüsünün o noktadaki renginden yüzey örtüsü: koyu ve yeşilimsi = orman / maki (ısıyı buharlaşmaya
-        /// harcar), açık renkli = çıplak toprak, kaya, kuru ot, yerleşim (iyi ısınır). Kaba bir renk sınıflamasıdır:
-        /// fotoğraftaki yamaç gölgesi koyu göründüğü için ormana kayabilir. Görüntü yoksa ya da nokta harita dışındaysa false.
+        /// Uydu görüntüsünün renginden yüzey örtüsü sınıfları (her hücre için orman ve kuruluk, 0..1).
+        ///
+        /// Sabit renk eşikleri işe yaramaz: bu bölgenin görüntüsü baştan sona koyu ve yeşilimsidir, sabit
+        /// eşiklerle arazinin %58'i orman, yalnızca %11'i kuru çıkıyordu (kasaba ve çıplak yamaçlar bile kuru
+        /// sayılmıyordu). Bunun yerine eşikler görüntünün kendi dağılımından alınır (yalnızca kara hücreleri):
+        ///   orman = görüntünün koyu yarısında VE ortalamadan yeşil (çam ormanı, sık maki),
+        ///   kuru  = görüntünün parlak yarısında VE ortalamadan az yeşil (çıplak kaya / toprak, kuru ot, tarla,
+        ///           yerleşim), ayrıca en parlak %10 (kireçtaşı, kum, çatı) yeşilliğe bakılmadan.
+        /// İkisi de olmayan hücreler ara örtüdür (seyrek maki, çayır). Önbellekteki gerçek karolarla denendi:
+        /// kara ortalaması orman 0.39, kuru 0.23; Ovacık / Hisarönü, Babadağ'ın çıplak yamacı ve tarlalar kuru,
+        /// ormanlı yamaçlar orman çıkıyor. Yine de kaba bir sınıflamadır; yamaç gölgesi ormana kayabilir.
+        /// </summary>
+        static void ClassifyCover()
+        {
+            _coverForest = null;
+            _coverDry = null;
+            if (_cover == null) return;
+            int n = CoverN, count = n * n;
+            float[] lum = new float[count], exg = new float[count];
+            var landLum = new System.Collections.Generic.List<float>(count);
+            var landExg = new System.Collections.Generic.List<float>(count);
+            bool[] land = new bool[count];
+            float half = TerrainSize * 0.5f, st = TerrainSize / n;
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < n; i++)
+                {
+                    int k = j * n + i;
+                    Color32 c = _cover[k];
+                    float r = c.r / 255f, g = c.g / 255f, b = c.b / 255f, sum = r + g + b + 0.001f;
+                    lum[k] = 0.30f * r + 0.59f * g + 0.11f * b;
+                    exg[k] = (2f * g - r - b) / sum;                       // yeşillik: renk tonu, parlaklıktan bağımsız
+                    land[k] = Height(-half + (i + 0.5f) * st, -half + (j + 0.5f) * st) > 1f;
+                    if (land[k]) { landLum.Add(lum[k]); landExg.Add(exg[k]); }
+                }
+            if (landLum.Count < 100) return;
+            landLum.Sort();
+            landExg.Sort();
+            System.Func<System.Collections.Generic.List<float>, float, float> pct = (list, q) =>
+                list[Mathf.Clamp(Mathf.RoundToInt(q * (list.Count - 1)), 0, list.Count - 1)];
+            float l25 = pct(landLum, 0.25f), l50 = pct(landLum, 0.50f), l55 = pct(landLum, 0.55f), l85 = pct(landLum, 0.85f);
+            float l88 = pct(landLum, 0.88f), l97 = pct(landLum, 0.97f);
+            float e15 = pct(landExg, 0.15f), e25 = pct(landExg, 0.25f), e45 = pct(landExg, 0.45f), e55 = pct(landExg, 0.55f);
+            _coverForest = new float[count];
+            _coverDry = new float[count];
+            float sumF = 0f, sumD = 0f;
+            for (int k = 0; k < count; k++)
+            {
+                if (!land[k]) continue;                                    // deniz: ne orman ne kuru
+                float f = Step(l55, l25, lum[k]) * Step(e25, e55, exg[k]);
+                float d = Mathf.Clamp01(Step(l50, l85, lum[k]) * Step(e45, e15, exg[k]) + Step(l88, l97, lum[k]));
+                _coverForest[k] = f;
+                _coverDry[k] = d * (1f - f);
+                sumF += f;
+                sumD += _coverDry[k];
+            }
+            Debug.Log("Yüzey örtüsü (uydu görüntüsünden): kara hücresi " + landLum.Count + " | orman ort. " + (sumF / landLum.Count).ToString("F2")
+                      + " | kuru ort. " + (sumD / landLum.Count).ToString("F2"));
+        }
+
+        /// <summary>
+        /// Uydu görüntüsünden o noktadaki yüzey örtüsü (ClassifyCover'ın hazırladığı sınıflar): orman / sık maki
+        /// ısıyı buharlaşmaya harcar, kuru ve çıplak yüzey iyi ısınır. Görüntü yoksa ya da nokta harita
+        /// dışındaysa false.
         /// </summary>
         static bool Cover(float x, float z, out float forest, out float dry)
         {
             forest = 0f;
             dry = 0f;
-            if (_cover == null) return false;
+            if (_coverForest == null) return false;
             float half = TerrainSize * 0.5f;
             if (Mathf.Abs(x) >= half || Mathf.Abs(z) >= half) return false;
-            int i = Mathf.Clamp((int)((x + half) / TerrainSize * CoverN), 0, CoverN - 1);
-            int j = Mathf.Clamp((int)((z + half) / TerrainSize * CoverN), 0, CoverN - 1);
-            Color32 c = _cover[j * CoverN + i];
-            float r = c.r / 255f, g = c.g / 255f, b = c.b / 255f;
-            float lum = 0.30f * r + 0.59f * g + 0.11f * b;
-            float veg = g - 0.5f * (r + b);
-            forest = Step(0.42f, 0.27f, lum) * Step(-0.02f, 0.03f, veg);
-            dry = Step(0.40f, 0.60f, lum) * (1f - forest);
+            // İki yönlü ara değer: hücre sınırlarında (47 m) sıçrama olmasın.
+            float gx = Mathf.Clamp((x + half) / TerrainSize * CoverN - 0.5f, 0f, CoverN - 1.001f);
+            float gz = Mathf.Clamp((z + half) / TerrainSize * CoverN - 0.5f, 0f, CoverN - 1.001f);
+            int i = (int)gx, j = (int)gz, o = j * CoverN + i;
+            float fx = gx - i, fz = gz - j;
+            forest = Mathf.Lerp(Mathf.Lerp(_coverForest[o], _coverForest[o + 1], fx), Mathf.Lerp(_coverForest[o + CoverN], _coverForest[o + CoverN + 1], fx), fz);
+            dry = Mathf.Lerp(Mathf.Lerp(_coverDry[o], _coverDry[o + 1], fx), Mathf.Lerp(_coverDry[o + CoverN], _coverDry[o + CoverN + 1], fx), fz);
             return true;
         }
 
@@ -818,6 +879,7 @@ namespace ParaglidingSim
             // Gerçek yüzey örtüsü (uydu görüntüsünden): termik kaynakları buna göre seçilir. Görüntü henüz inmediyse
             // (ilk açılış) eski üretilmiş kuruluk / orman kuralları geçerlidir.
             _cover = SatelliteTiles.ReadLandCover(CoverN);
+            ClassifyCover();
             if (GameObject.Find("MiniMap") == null) new GameObject("MiniMap").AddComponent<MiniMap>();
             BuildSkirt();
             BuildSea();
@@ -845,7 +907,7 @@ namespace ParaglidingSim
             if (cam != null)
             {
                 cam.farClipPlane = 60000f;                 // açık deniz ufka kadar görünsün
-                cam.nearClipPlane = 0.5f;                  // derinlik hassasiyeti (kamera kanada en çok 2 m yaklaşır)
+                if (!VRBridge.Active) cam.nearClipPlane = 0.5f;                  // derinlik hassasiyeti (kamera kanada en çok 2 m yaklaşır)
                 OrbitCamera orbit = cam.GetComponent<OrbitCamera>();
                 if (orbit != null)
                 {

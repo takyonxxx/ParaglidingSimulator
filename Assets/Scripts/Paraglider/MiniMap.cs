@@ -9,7 +9,7 @@ namespace ParaglidingSim
     /// </summary>
     public class MiniMap : MonoBehaviour
     {
-        public static bool Show;
+        public static bool Show = true;      // harita açılışta açık gelir (kullanıcı isteği)
         const float Size = 300f;
         // Harita merkezi (SimEnvironment ve Tools/dem_game.py ile aynı).
         const double Lat0 = 36.540, Lon0 = 29.150, MLat = 111132.0;

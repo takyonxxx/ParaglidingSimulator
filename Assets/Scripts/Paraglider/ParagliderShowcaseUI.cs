@@ -218,11 +218,23 @@ namespace ParaglidingSim
             _box.padding = new RectOffset(10, 10, 8, 10);
 
             // Uçuş göstergesi: yarı saydam koyu taban üzerinde büyük rakamlar.
-            _hudTex = new Texture2D(1, 1);
-            _hudTex.SetPixel(0, 0, new Color(0.04f, 0.06f, 0.09f, 0.42f));
+            // Köşeleri yuvarlak (oval) kutu: 9 dilimli doku, köşe yarıçapı 14 piksel.
+            const int hs = 40, hr = 14;
+            _hudTex = new Texture2D(hs, hs, TextureFormat.RGBA32, false);
+            _hudTex.wrapMode = TextureWrapMode.Clamp;
+            Color hudCol = new Color(0.04f, 0.06f, 0.09f, 0.42f);
+            for (int y = 0; y < hs; y++)
+                for (int x = 0; x < hs; x++)
+                {
+                    float dx = Mathf.Max(0f, Mathf.Max(hr - 0.5f - x, x - (hs - hr - 0.5f)));
+                    float dy = Mathf.Max(0f, Mathf.Max(hr - 0.5f - y, y - (hs - hr - 0.5f)));
+                    float edge = Mathf.Clamp01(hr - Mathf.Sqrt(dx * dx + dy * dy) + 0.5f);
+                    _hudTex.SetPixel(x, y, new Color(hudCol.r, hudCol.g, hudCol.b, hudCol.a * edge));
+                }
             _hudTex.Apply();
             _hudBox = new GUIStyle(GUI.skin.box);
             _hudBox.normal.background = _hudTex;
+            _hudBox.border = new RectOffset(hr + 1, hr + 1, hr + 1, hr + 1);
             _hudValue = new GUIStyle(GUI.skin.label);
             _hudValue.fontSize = 32;
             _hudValue.fontStyle = FontStyle.Bold;
@@ -488,6 +500,23 @@ namespace ParaglidingSim
             const float cell = 116f, h = 96f;
             float w = cell * 6f;
             Rect box = new Rect((screenW - w) * 0.5f, screenH - h - 16f, w, h);
+            // Pilot gözünden bakış: gösterge ekranın dibinde değil, kokpit panelinin üstünde durur (panel ekranda
+            // nereye düşüyorsa oraya ortalanır; ekrandan taşmaz).
+            Camera pc = OrbitCamera.PilotView ? Camera.main : null;
+            if (pc != null)
+            {
+                Vector3 pp;
+                Quaternion pr;
+                _wing.CockpitPanelWorld(out pp, out pr);
+                Vector3 sp = pc.WorldToScreenPoint(pp);
+                if (sp.z > 0.01f)
+                {
+                    float gs0 = GuiScale;
+                    float cx = Mathf.Clamp(sp.x / gs0, w * 0.5f + 8f, screenW - w * 0.5f - 8f);
+                    float cy = Mathf.Clamp((Screen.height - sp.y) / gs0, screenH * 0.45f, screenH - h * 0.5f - 8f);
+                    box = new Rect(cx - w * 0.5f, cy - h * 0.5f, w, h);
+                }
+            }
             GUI.Box(box, GUIContent.none, _hudBox);
 
             bool run = _sim.running;
@@ -547,7 +576,8 @@ namespace ParaglidingSim
             else if (_sim.Landed)
             {
                 bool hard = _sim.LandingSinkMs > 2.2f;
-                status = (_sim.LandedUnderReserve ? L.T("YEDEKLE İNİŞ")
+                status = (_sim.LandedOnWater ? L.T("SUYA İNİŞ") + (_sim.LandedUnderReserve ? " (" + L.T("YEDEKLE İNİŞ") + ")" : "")
+                             : _sim.LandedUnderReserve ? L.T("YEDEKLE İNİŞ")
                              : _sim.LandingSinkMs > 5f ? L.T("ÇOK SERT İNİŞ") : hard ? L.T("SERT İNİŞ") : L.T("YUMUŞAK İNİŞ"))
                          + "   " + _sim.LandingSinkMs.ToString("F1") + " m/s";
                 sc = hard ? warn : new Color(0.55f, 1f, 0.60f);
@@ -622,9 +652,12 @@ namespace ParaglidingSim
         /// Üst ortada rüzgâr göstergesi: daire kanadın burnuna göredir (yukarı = uçuş yönü). Ok rüzgârın
         /// estiği yönü gösterir (hava okun ucuna doğru akar); kırmızı nokta kuzeydir.
         /// </summary>
+        // Rüzgâr ve termik göstergeleri aynı boydadır (kullanıcı isteği; rüzgâr kutusunun ilk hali 176 x 166 idi).
+        const float GaugeW = 212f, GaugeH = 214f;
+
         void DrawWindIndicator(float screenW)
         {
-            const float w = 176f, h = 166f;
+            const float w = GaugeW, h = GaugeH;
             Rect box = new Rect(screenW * 0.5f - w - 4f, 10f, w, h);
             GUI.Box(box, GUIContent.none, _hudBox);
             GUI.Label(new Rect(box.x, box.y + 3f, w, 16f), L.T("RÜZGÂR"), _hudCap);
@@ -632,8 +665,9 @@ namespace ParaglidingSim
             bool live = _sim != null && _sim.running;
             float fromDeg = live ? _sim.WindFromDegHere : AirModel.WindFromDeg;
             float rel = Mathf.Repeat(fromDeg + 180f - heading + 180f, 360f) - 180f;   // okun dönüşü
-            Vector2 c = new Vector2(box.center.x, box.y + 68f);
-            const float r = 42f;
+            const float r = 60f;
+            const float k = r / 42f;            // ok ve işaretler kadranla birlikte büyür
+            Vector2 c = new Vector2(box.center.x, box.y + 30f + r);
             Color old = GUI.color;
             Matrix4x4 m = GUI.matrix;
             DrawDial(c, r, m, false);
@@ -653,13 +687,14 @@ namespace ParaglidingSim
             {
                 RotateGui(m, rel, c);
                 GUI.color = new Color(wc.r, wc.g, wc.b, 0.22f);
-                GUI.DrawTexture(new Rect(c.x - 9f, c.y - 30f, 18f, 62f), _glowTex);
+                GUI.DrawTexture(new Rect(c.x - 9f * k, c.y - 30f * k, 18f * k, 62f * k), _glowTex);
                 GUI.color = wc;
-                GUI.DrawTexture(new Rect(c.x - 1.5f, c.y - 16f, 3f, 46f), Texture2D.whiteTexture);
-                for (int i = 0; i < 14; i++)
+                GUI.DrawTexture(new Rect(c.x - 1.5f * k, c.y - 16f * k, 3f * k, 46f * k), Texture2D.whiteTexture);
+                int head = Mathf.RoundToInt(14f * k);
+                for (int i = 0; i < head; i++)
                 {
                     float hw = 0.6f + i * 0.62f;
-                    GUI.DrawTexture(new Rect(c.x - hw, c.y - 31f + i, 2f * hw, 1.2f), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(c.x - hw, c.y - 31f * k + i, 2f * hw, 1.2f), Texture2D.whiteTexture);
                 }
                 GUI.matrix = m;
             }
@@ -668,8 +703,8 @@ namespace ParaglidingSim
             float cr = Mathf.Cos(rel * Mathf.Deg2Rad), sr = Mathf.Sin(rel * Mathf.Deg2Rad);
             string side = calm ? L.T("sakin") : cr > 0.7f ? L.T("arkadan") : cr < -0.7f ? L.T("karşıdan") : sr > 0f ? L.T("soldan") : L.T("sağdan");
             _hudStatus.normal.textColor = wc;
-            GUI.Label(new Rect(box.x, box.y + 118f, w, 20f), kmh.ToString("F0") + L.T(" km/h"), _hudStatus);
-            GUI.Label(new Rect(box.x, box.y + 138f, w, 16f), fromDeg.ToString("F0") + "°  ·  " + side
+            GUI.Label(new Rect(box.x, box.y + h - 46f, w, 20f), kmh.ToString("F0") + L.T(" km/h"), _hudStatus);
+            GUI.Label(new Rect(box.x, box.y + h - 25f, w, 16f), fromDeg.ToString("F0") + "°  ·  " + side
                 + (live && _sim.GustKmh > 3f ? L.T("  ·  darbe ") + _sim.GustKmh.ToString("F0") : ""), _hudCap);
         }
 
@@ -680,65 +715,155 @@ namespace ParaglidingSim
         /// parlaklığı o anki gücüdür. Altında çekirdeğin o anki gücü, termiğin en güçlü hali ve pilotun bu termikte
         /// yaşadığı en güçlü hava yükselmesi yazar.
         /// </summary>
+        // Termik göstergesi için uçuş izi: son ~50 saniyenin konumları ve o andaki tırmanma (x, z, m/s).
+        readonly System.Collections.Generic.List<Vector3> _trail = new System.Collections.Generic.List<Vector3>(128);
+        float _trailNext, _radarRange = 600f;
+
+        /// <summary>
+        /// Termik göstergesi (termik asistanı). Burun yukarı bakar. Gösterdikleri:
+        ///  - son girilen termiğin çekirdeği ve çapı (turuncu leke; sönmüşse gri),
+        ///  - uçuş izi: son ~50 saniyede geçilen yerler, tırmanmaya göre renkli (yeşil = yükseldi, kırmızı = çöktü);
+        ///    en iyi tırmanılan nokta halkayla işaretlidir, dönüşü oraya kaydırmak için,
+        ///  - ölçek kendiliğinden değişir: termiğin içinde 300 m (merkezleme), yakınında 600 m, uzakta 1500 m,
+        ///  - altında uzaklık, saat yönü ve çekirdek gücü.
+        /// </summary>
         void DrawThermalRadar(float screenW)
         {
-            const float w = 176f, h = 166f, range = 600f;
+            // Kadran kutuyu olabildiğince doldurur: başlık ve ölçek üst köşelerde (dairenin dışında kalan boşlukta),
+            // altında üç kısa satır.
+            const float w = GaugeW, h = GaugeH, r = 78f;
             Rect box = new Rect(screenW * 0.5f + 4f, 10f, w, h);
             GUI.Box(box, GUIContent.none, _hudBox);
-            GUI.Label(new Rect(box.x, box.y + 3f, w, 16f), L.T("SON TERMİK"), _hudCap);
-            Vector2 c = new Vector2(box.center.x, box.y + 68f);
-            const float r = 42f;
+            _hudCap.alignment = TextAnchor.MiddleLeft;
+            GUI.Label(new Rect(box.x + 7f, box.y + 3f, w, 16f), L.T("TERMİK"), _hudCap);
+            _hudCap.alignment = TextAnchor.MiddleCenter;
+            Vector2 c = new Vector2(box.center.x, box.y + 6f + r);
             Color old = GUI.color;
             Matrix4x4 m = GUI.matrix;
             DrawDial(c, r, m, true);
 
             Thermal t = _sim != null ? _sim.LastThermal : null;
             if (t != _expThermal) { _expThermal = t; _expMax = 0f; }
+            Vector3 p = _wing.transform.position;
+            float heading = _wing.transform.eulerAngles.y * Mathf.Deg2Rad;
+            Vector2 fwd = new Vector2(Mathf.Sin(heading), Mathf.Cos(heading)), right = new Vector2(fwd.y, -fwd.x);
+            bool flying = _sim != null && _sim.running;
+
+            // ---- Uçuş izi: yarım saniyede bir örnek ----
+            if (Event.current.type == EventType.Repaint)
+            {
+                if (!flying) { _trail.Clear(); _trailNext = 0f; }
+                else if (Time.time >= _trailNext)
+                {
+                    _trailNext = Time.time + 0.5f;
+                    _trail.Add(new Vector3(p.x, p.z, -_sim.SinkMs));
+                    if (_trail.Count > 100) _trail.RemoveAt(0);
+                }
+            }
+
             string line1 = L.T("henüz termik yok"), line2 = L.T("bir termiğe girince işaretlenir"), line3 = "";
             Color tc = new Color(1f, 1f, 1f, 0.7f);
+            float wantRange = 600f;
+            float tDist = 0f, tRad = 0f, tBearing = 0f, now = 0f, peak = 0f;
+            bool inside = false, alive = false;
             if (t != null)
             {
-                Vector3 p = _wing.transform.position;
                 float top = Mathf.Max(200f, AirModel.CloudBaseAt(t.source.x, t.source.z) - t.source.y);
                 float zrel = Mathf.Clamp(p.y - t.source.y, 0f, top);
                 Vector3 axis = AirModel.Center(t, zrel);
                 float dx = axis.x - p.x, dz = axis.z - p.z;
-                float dist = Mathf.Sqrt(dx * dx + dz * dz);
-                float bearing = Mathf.Atan2(dx, dz) * Mathf.Rad2Deg - _wing.transform.eulerAngles.y;
-                float rad = AirModel.RadiusAt(t, zrel);
-                bool inside = dist < rad;
+                tDist = Mathf.Sqrt(dx * dx + dz * dz);
+                tBearing = Mathf.Atan2(dx, dz) * Mathf.Rad2Deg - _wing.transform.eulerAngles.y;
+                tRad = AirModel.RadiusAt(t, zrel);
+                inside = tDist < tRad;
                 // Çekirdeğin o anki gücü ve termiğin en güçlü hali (tam canlı, öğle güneşinde).
-                float now = t.strength * AirModel.SolarFactor * t.activity * AirModel.ThermalGain;
-                float peak = t.strength * AirModel.ThermalGain;
-                if (inside && _sim.running && Event.current.type == EventType.Repaint) _expMax = Mathf.Max(_expMax, _sim.AirLiftMs);
-                bool alive = now > 0.4f;
-                // Leke: çapı termiğin çapı, parlaklığı gücü; çekirdek küçük parlak nokta. Menzil dışındaysa kenarda küçülür.
-                bool far = dist > range;
-                float pr = Mathf.Min(1f, dist / range) * r;
-                float size = far ? 12f : Mathf.Clamp(rad / range * r * 2f * 1.7f, 16f, 46f);
+                now = t.strength * AirModel.SolarFactor * t.activity * AirModel.ThermalGain;
+                peak = t.strength * AirModel.ThermalGain;
+                if (inside && flying && Event.current.type == EventType.Repaint) _expMax = Mathf.Max(_expMax, _sim.AirLiftMs);
+                alive = now > 0.4f;
+                wantRange = tDist < tRad * 1.3f || tDist < 220f ? 300f : tDist < 520f ? 600f : 1500f;
+            }
+            // Ölçek yumuşak değişir (leke ve iz sıçramasın).
+            if (Event.current.type == EventType.Repaint)
+                _radarRange = Mathf.Lerp(_radarRange, wantRange, 1f - Mathf.Exp(-Time.deltaTime / 0.6f));
+            float range = _radarRange;
+
+            // ---- İz: eski örnekler soluk, yeniler belirgin; renk tırmanmaya göre ----
+            int bestI = -1; float bestClimb = 0.5f;
+            for (int i = 0; i < _trail.Count; i++)
+            {
+                Vector3 sm = _trail[i];
+                if (sm.z > bestClimb) { bestClimb = sm.z; bestI = i; }
+                Vector2 rel = new Vector2(sm.x - p.x, sm.y - p.z);
+                float sx = Vector2.Dot(rel, right) / range * r, sy = Vector2.Dot(rel, fwd) / range * r;
+                if (sx * sx + sy * sy > (r - 3f) * (r - 3f)) continue;
+                float age = (i + 1f) / _trail.Count;
+                float up = Mathf.Clamp(sm.z / 3f, -1f, 1f);
+                Color tcol = up >= 0f ? Color.Lerp(new Color(0.85f, 0.88f, 0.92f), new Color(0.30f, 1f, 0.42f), up)
+                                      : Color.Lerp(new Color(0.85f, 0.88f, 0.92f), new Color(1f, 0.34f, 0.28f), -up);
+                tcol.a = Mathf.Lerp(0.22f, 0.95f, age);
+                GUI.color = tcol;
+                float ds = Mathf.Lerp(4.5f, 7.5f, Mathf.Abs(up));
+                GUI.DrawTexture(new Rect(c.x + sx - ds * 0.5f, c.y - sy - ds * 0.5f, ds, ds), _glowTex);
+            }
+            // En iyi tırmanılan nokta: yeşil halka.
+            if (bestI >= 0)
+            {
+                Vector3 sm = _trail[bestI];
+                Vector2 rel = new Vector2(sm.x - p.x, sm.y - p.z);
+                float sx = Vector2.Dot(rel, right) / range * r, sy = Vector2.Dot(rel, fwd) / range * r;
+                if (sx * sx + sy * sy < (r - 6f) * (r - 6f))
+                {
+                    GUI.color = new Color(0.30f, 1f, 0.42f, 0.35f);
+                    GUI.DrawTexture(new Rect(c.x + sx - 9f, c.y - sy - 9f, 18f, 18f), _glowTex);
+                    GUI.color = new Color(0.80f, 1f, 0.84f, 1f);
+                    GUI.DrawTexture(new Rect(c.x + sx - 2.5f, c.y - sy - 2.5f, 5f, 5f), _glowTex);
+                }
+            }
+
+            if (t != null)
+            {
+                // Leke: çapı termiğin gerçek çapı (ölçekli), parlaklığı gücü; çekirdek küçük parlak nokta.
+                // Menzil dışındaysa kadranın kenarında küçük bir işaret olarak kalır (yönü gösterir).
+                bool far = tDist > range;
+                float pr = Mathf.Min(1f, tDist / range) * r;
+                float size = far ? 14f : Mathf.Clamp(tRad / range * r * 2f * 1.7f, 18f, 2f * r);
                 float glow = alive ? Mathf.Lerp(0.35f, 0.85f, Mathf.Clamp01(now / 5f)) : 0.22f;
                 Color warm = alive ? new Color(1f, 0.50f, 0.22f) : new Color(0.70f, 0.75f, 0.82f);
-                RotateGui(m, bearing, c);
-                GUI.color = new Color(warm.r, warm.g, warm.b, glow * (far ? 0.7f : 1f));
+                RotateGui(m, tBearing, c);
+                GUI.color = new Color(warm.r, warm.g, warm.b, glow * (far ? 0.8f : 0.75f));
                 GUI.DrawTexture(new Rect(c.x - size * 0.5f, c.y - pr - size * 0.5f, size, size), _glowTex);
-                GUI.color = alive ? new Color(1f, 0.90f, 0.70f, 0.95f) : new Color(0.85f, 0.88f, 0.92f, 0.7f);
-                GUI.DrawTexture(new Rect(c.x - 3.5f, c.y - pr - 3.5f, 7f, 7f), _glowTex);
+                GUI.color = alive ? new Color(1f, 0.92f, 0.72f, 1f) : new Color(0.85f, 0.88f, 0.92f, 0.7f);
+                GUI.DrawTexture(new Rect(c.x - 4.5f, c.y - pr - 4.5f, 9f, 9f), _glowTex);
+                // Çekirdeğe giden ince çizgi: nereye dönüleceği bir bakışta görülür.
+                if (!inside || tDist > 25f)
+                {
+                    GUI.color = new Color(warm.r, warm.g, warm.b, 0.45f);
+                    GUI.DrawTexture(new Rect(c.x - 0.75f, c.y - pr + 5f, 1.5f, Mathf.Max(0f, pr - 14f)), Texture2D.whiteTexture);
+                }
                 GUI.matrix = m;
+                int clock = Mathf.RoundToInt(Mathf.Repeat(tBearing, 360f) / 30f) % 12;
+                if (clock == 0) clock = 12;
                 tc = inside ? new Color(0.55f, 1f, 0.62f) : alive ? new Color(1f, 0.72f, 0.50f) : new Color(0.80f, 0.84f, 0.90f);
-                line1 = inside ? L.T("içinde  ·  ") + dist.ToString("F0") + " m" : dist.ToString("F0") + " m";
+                line1 = (inside ? L.T("içinde  ·  ") : "") + tDist.ToString("F0") + " m  ·  " + L.T("saat ") + clock;
                 line2 = alive ? L.T("çekirdek +") + now.ToString("F1") + L.T("  ·  en çok +") + peak.ToString("F1") + " m/s"
                               : L.T("söndü  ·  en çok +") + peak.ToString("F1") + " m/s";
                 line3 = _expMax > 0.05f ? L.T("yaşanan en çok +") + _expMax.ToString("F1") + " m/s" : "";
             }
             // Pilot: ortada yumuşak beyaz nokta ve burun çizgisi
             GUI.color = new Color(1f, 1f, 1f, 0.95f);
-            GUI.DrawTexture(new Rect(c.x - 4f, c.y - 4f, 8f, 8f), _glowTex);
-            GUI.DrawTexture(new Rect(c.x - 0.75f, c.y - 9f, 1.5f, 6f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(c.x - 5f, c.y - 5f, 10f, 10f), _glowTex);
+            GUI.DrawTexture(new Rect(c.x - 1f, c.y - 13f, 2f, 9f), Texture2D.whiteTexture);
             GUI.color = old;
+            // Ölçek: dış halkanın kaç metre olduğu (sağ üst köşe).
+            _hudCap.alignment = TextAnchor.MiddleRight;
+            GUI.Label(new Rect(box.x, box.y + 3f, w - 7f, 16f), Mathf.RoundToInt(wantRange) + " m", _hudCap);
+            _hudCap.alignment = TextAnchor.MiddleCenter;
             _hudStatus.normal.textColor = tc;
-            GUI.Label(new Rect(box.x, box.y + 116f, w, 20f), line1, _hudStatus);
-            GUI.Label(new Rect(box.x, box.y + 135f, w, 14f), line2, _hudCap);
-            GUI.Label(new Rect(box.x, box.y + 149f, w, 14f), line3, _hudCap);
+            float ty = box.y + 8f + 2f * r;
+            GUI.Label(new Rect(box.x, ty, w, 20f), line1, _hudStatus);
+            GUI.Label(new Rect(box.x, ty + 19f, w, 14f), line2, _hudCap);
+            GUI.Label(new Rect(box.x, ty + 32f, w, 14f), line3, _hudCap);
         }
 
         /// <summary>Arayüz ölçeğini bozmadan c çevresinde döndürür (GUIUtility.RotateAroundPivot ölçekli matriste kayar).</summary>
@@ -973,6 +1098,8 @@ namespace ParaglidingSim
                 if (GUILayout.Button(MiniMap.Show ? L.T("Haritayı gizle") : L.T("Harita"))) MiniMap.Show = !MiniMap.Show;
                 if (GUILayout.Button(L.T("Denize git (Belcekız)"))) GoToSea();
                 GUILayout.EndHorizontal();
+                if (GUILayout.Button(OrbitCamera.PilotView ? L.T("Dışarıdan bakış (V)") : L.T("Pilot gözünden bakış (V)")))
+                    OrbitCamera.PilotView = !OrbitCamera.PilotView;
                 if (GUILayout.Button(L.T("En yakın termiğe git"))) GoToThermal();
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(L.T("Hassasiyet"), _text, GUILayout.Width(70f));

@@ -23,6 +23,37 @@ namespace ParaglidingSim
         [Tooltip("Açıkken kamera izlenen nesnenin baktığı yönle birlikte döner")]
         public bool followHeading = true;
 
+        /// <summary>
+        /// Pilot gözünden bakış (masaüstü ve telefon / tablet; gözlükte VRRig yönetir). Kamera pilotun göz noktasına
+        /// oturur ve hep karşıya, harness'in baktığı yöne bakar: baş hareketi yoktur, fare / dokunuş kamerayı
+        /// çevirmez. Kanat birinci şahıs çizilir (FlightSim bu bayrağı okur). Panelden ya da V tuşuyla açılır.
+        /// </summary>
+        public static bool PilotView;
+        const float PilotNear = 0.05f, PilotFov = 78f, PilotLookDownDeg = 6f;
+        Camera _cam;
+        bool _pilotApplied;
+        float _nearSaved, _fovSaved;
+
+        /// <summary>Pilot görünümüne girerken / çıkarken yakın kesme düzlemi ve görüş açısı değişir, eskisi saklanır.</summary>
+        void ApplyPilotLens(bool on)
+        {
+            if (_cam == null) _cam = GetComponent<Camera>();
+            if (_cam == null || on == _pilotApplied) return;
+            _pilotApplied = on;
+            if (on)
+            {
+                _nearSaved = _cam.nearClipPlane;
+                _fovSaved = _cam.fieldOfView;
+                _cam.nearClipPlane = PilotNear;      // gövde ve kollar yarım metreden yakındır
+                _cam.fieldOfView = PilotFov;
+            }
+            else
+            {
+                _cam.nearClipPlane = _nearSaved;
+                _cam.fieldOfView = _fovSaved;
+            }
+        }
+
         bool _leftPan;
         // Dokunmatik: arayüzün dışında başlayan dokunuşlar kamerayı yönetir (kimlik -> serbest mi).
         readonly System.Collections.Generic.Dictionary<int, bool> _touchFree = new System.Collections.Generic.Dictionary<int, bool>();
@@ -88,6 +119,18 @@ namespace ParaglidingSim
 
         void LateUpdate()
         {
+            Keyboard kbd = Keyboard.current;
+            if (kbd != null && kbd.vKey.wasPressedThisFrame && GUIUtility.keyboardControl == 0) PilotView = !PilotView;
+            ParagliderWing wing = PilotView ? ParagliderWing.Instance : null;
+            ApplyPilotLens(wing != null);
+            if (wing != null)
+            {
+                // Kanat bu karede hareket ettikten sonra (LateUpdate) göz noktasından okunur: titreme olmaz.
+                if (_cam != null && _cam.nearClipPlane != PilotNear) _cam.nearClipPlane = PilotNear;
+                transform.SetPositionAndRotation(wing.PilotEyeWorld,
+                    wing.transform.rotation * Quaternion.Euler(PilotLookDownDeg, 0f, 0f));
+                return;
+            }
             TouchOrbit();
             Mouse mouse = ParagliderShowcaseUI.TouchMode ? null : Mouse.current;
             if (mouse != null)

@@ -5,6 +5,7 @@ Shader "ParaglidingSim/VRPanel"
     {
         _MainTex ("Doku", 2D) = "white" {}
         _Color ("Renk", Color) = (1, 1, 1, 1)
+        _ZTest ("Derinlik sinamasi (4 = normal, 8 = her zaman ustte)", Float) = 4
     }
     SubShader
     {
@@ -13,6 +14,7 @@ Shader "ParaglidingSim/VRPanel"
         {
             Blend SrcAlpha OneMinusSrcAlpha
             ZWrite Off
+            ZTest [_ZTest]
             Cull Off
 
             CGPROGRAM

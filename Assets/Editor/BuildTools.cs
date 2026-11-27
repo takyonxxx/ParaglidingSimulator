@@ -89,6 +89,8 @@ namespace ParaglidingSim.EditorTools
         {
             try
             {
+                // Telefon uygulamasi VR olarak paketlenmesin: OpenXR yukleyicisi Android'den kaldirilir (Quest derlemesi geri kurar).
+                UnityEngine.Debug.Log("Telefon XR: " + QuestXrSetup.Configure(false));
                 SetXrInitOnStart(false);
                 PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
                 PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
@@ -145,7 +147,35 @@ namespace ParaglidingSim.EditorTools
         {
             try
             {
+                // Etkin platform Android değilse önce ona geçilir ve derleme, kod yeniden yüklendikten sonra kendiliğinden
+                // yeniden başlar. Neden: QuestManifest (koruma duvarını kapatan bildirim satırı) yalnızca etkin platform
+                // Android'ken derlenir (#if UNITY_ANDROID); Windows derlemesinden hemen sonra yapılan Quest derlemesinde
+                // o sınıf yoktu ve satır APK'ya girmiyordu (27 Kasım 23:07 derlemesinde böyle oldu).
+                if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.Android)
+                {
+                    File.WriteAllText(QuestFlag, "platform degisti, yeniden dene");
+                    File.WriteAllText(ResultPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                        + " QUEST platform Android'e cevriliyor, derleme ardindan kendiliginden baslar\n");
+                    if (!EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android))
+                    {
+                        File.Delete(QuestFlag);
+                        File.WriteAllText(ResultPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " QUEST platform Android'e cevrilemedi\n");
+                        return;
+                    }
+                    // Platform değişimi kodu yeniden yüklerse bayrak derlemeyi başlatır; yüklemezse biz başlatırız.
+                    EditorApplication.delayCall += RunQuestRequested;
+                    return;
+                }
+                // OpenXR'ı Android için kur (yükleyici, Meta Quest Support, el takibi). Bu yapılmazsa APK gözlükte düz
+                // bir pencere olarak açılır.
+                string xr = QuestXrSetup.Configure(true);
+                UnityEngine.Debug.Log("Quest XR: " + xr);
                 SetXrInitOnStart(true);
+                // OpenXR paketinin derleme oncesi denetimi "secili platform grubu"nun ayarlarina bakar; etkin platform
+                // Windows iken orada Meta Quest ozelligi yoktur ve denetim NullReferenceException yazar (derlemeyi
+                // durdurmaz ama hata olarak gorunur). Secili grup derleme boyunca Android yapilir, sonra geri alinir.
+                BuildTargetGroup selectedBefore = EditorUserBuildSettings.selectedBuildTargetGroup;
+                EditorUserBuildSettings.selectedBuildTargetGroup = BuildTargetGroup.Android;
                 PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
                 PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
                 if ((int)PlayerSettings.Android.minSdkVersion < 29) PlayerSettings.Android.minSdkVersion = (AndroidSdkVersions)29;
@@ -156,10 +186,11 @@ namespace ParaglidingSim.EditorTools
                 opts.targetGroup = BuildTargetGroup.Android;
                 opts.options = BuildOptions.None;
                 BuildReport report = BuildPipeline.BuildPlayer(opts);
+                EditorUserBuildSettings.selectedBuildTargetGroup = selectedBefore;
                 BuildSummary s = report.summary;
                 File.WriteAllText(ResultPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " QUEST result=" + s.result
                     + " errors=" + s.totalErrors + " warnings=" + s.totalWarnings + " bytes=" + s.totalSize
-                    + " out=" + s.outputPath + "\n");
+                    + " out=" + s.outputPath + " | XR: " + xr + "\n");
             }
             catch (Exception e)
             {
@@ -172,10 +203,16 @@ namespace ParaglidingSim.EditorTools
         {
             try
             {
+                // Etkin platform Android'ken (Quest / telefon derlemesinden sonra) Windows derlenirse URP, çalışma
+                // anı kaynak listesini Android'e göre (mobil işleyici, SSAO yok) bırakıyor: oyun "SSAO kaynakları
+                // bulunamadı" hatasıyla işleyiciyi kuramıyor ve yalnızca SİYAH EKRAN geliyor. Önce platforma geçilir.
+                if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.StandaloneWindows64)
+                    EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, BuildTarget.StandaloneWindows64);
                 BuildPlayerOptions opts = new BuildPlayerOptions();
                 opts.scenes = new[] { "Assets/Scenes/Main.unity" };
                 opts.locationPathName = OutputExe;
                 opts.target = BuildTarget.StandaloneWindows64;
+                opts.targetGroup = BuildTargetGroup.Standalone;
                 opts.options = BuildOptions.None;
                 BuildReport report = BuildPipeline.BuildPlayer(opts);
                 BuildSummary s = report.summary;

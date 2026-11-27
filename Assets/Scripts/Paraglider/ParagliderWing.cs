@@ -47,6 +47,12 @@ namespace ParaglidingSim
         [Range(0.5f, 8f)] public float lineRadiusMm = 2.5f;
         public bool showLines = true;
         public bool showPilot = true;
+        /// <summary>
+        /// Birinci şahıs (gözlük): kamera pilotun gözündedir. Harness, gövde, kollar, eller ve fren tutamakları
+        /// çizilir; yalnızca baş (kask, yüz, boyun) çizilmez ki kamera onun içinde kalmasın. Tutamaklar ve eller
+        /// görüş alanına girsin diye biraz öne ve içe alınır.
+        /// </summary>
+        [System.NonSerialized] public bool firstPerson;
 
         /// <summary>Kapanma / stol durumu ve kanopi duruşu. WingManeuvers tarafından her karede yazılır.</summary>
         [System.NonSerialized] public CanopyState canopyState = CanopyState.Normal;
@@ -91,7 +97,10 @@ namespace ParaglidingSim
         const int SubScreen = 6;
         const int SubVisor = 7;
         const int SubRed = 8;          // harness üzerindeki beyaz yazı (ad eski, renk beyaz)
-        const int LineSubCount = 9;
+        const int LineSubCount = 12;
+        const int SubYellow = 10;       // B kolonu tutamağı: kahverengi ahşap çubuk (ad eski)
+        const int SubMetal = 11;        // hızlı bağlantılar (maillon), kilit bileziği
+        const int SubCarab = 9;        // karabina (koyu kırmızı eloksal alüminyum)
 
         // Üst yüzey: firar kenarından hücum kenarına (u), sonra alt yüzey: hücum kenarından firar kenarına.
         static readonly float[] UpperU =
@@ -170,7 +179,7 @@ namespace ParaglidingSim
                 h = h * 31 + Mathf.RoundToInt(ballooning * 100f);
                 h = h * 31 + Mathf.RoundToInt(lineRadiusMm * 100f);
                 h = h * 31 + (showLines ? 1 : 0);
-                h = h * 31 + (showPilot ? 1 : 0);
+                h = h * 31 + (showPilot ? 1 : 0) + (firstPerson ? 2 : 0);
                 h = h * 31 + (mainReleased ? 7 : 0);
                 h = h * 31 + Mathf.RoundToInt(extraWeightShift * 500f);
                 h = h * 31 + Mathf.RoundToInt(leftHandUp * 200f);
@@ -250,14 +259,15 @@ namespace ParaglidingSim
         const float PilotShiftM = 0.07f;
 
         /// <summary>
-        /// Pilotun göz noktası (dünya uzayı): başın merkezinin biraz önü. VR kamerası buraya oturtulur.
+        /// Pilotun göz noktası (dünya uzayı). VR kamerası buraya oturtulur: başın merkezinin biraz önü ve üstü.
+        /// Birinci şahısta pilot gövde boyunca geride oturur (PilotBackT), göz de onunla gelir.
         /// </summary>
         public Vector3 PilotEyeWorld
         {
             get
             {
-                Vector3 headL = HarnessPoint(PilotHeadT, PilotHeadRef, 0f);
-                return transform.TransformPoint(PilotToWing(headL + HarnessUp * 0.03f + HarnessDir * 0.09f));
+                Vector3 headL = HarnessPoint(PilotHeadT + PilotBackT, PilotHeadRef + PilotUpRef, 0f);
+                return transform.TransformPoint(PilotToWing(headL + HarnessUp * 0.06f + HarnessDir * (firstPerson ? 0.09f : 0.03f)));
             }
         }
 
@@ -274,7 +284,7 @@ namespace ParaglidingSim
             EnsureObjects();
             float mode = BHandleMode;
             _geometry = Enzo3Geometry.Build(size, leftBrake * (1f - mode), rightBrake * (1f - mode), speedBar,
-                GenieRace5Data.Get(harnessSize).carabinerDistanceCm / 100f,
+                GenieRace5Data.Get(harnessSize).carabinerDistanceCm / 100f * (DesktopPilotView ? 1.28f : 1f),
                 leftBrake * mode, rightBrake * mode, WeightShift, canopyState);
             _properties = _geometry.ComputeProperties(flightWeightKg);
             if (mainReleased) { if (_canopyMesh != null) _canopyMesh.Clear(); }
@@ -628,8 +638,30 @@ namespace ParaglidingSim
             float top = Profile(HarnessT, HarnessTop, t);
             float bot = Profile(HarnessT, HarnessBot, t);
             w = Profile(HarnessT, HarnessW, t) * k;
+            // Masaüstü pilot bakışı: koza karabinaların hizasında genişler (kolonlar gövdeden çıksın, arada boşluk
+            // kalmasın; gerçek kozada kokpitin iki yanı kolonlara kadar yükselir).
+            if (DesktopPilotView)
+            {
+                float bump = Mathf.Clamp01(1f - Mathf.Abs(t - 0.44f) / 0.11f);
+                w *= 1f + 0.24f * bump * bump * (3f - 2f * bump);
+            }
             h = Mathf.Max(0.02f, top - bot) * k;
-            center = HarnessPoint(t, 0.5f * (top + bot), 0f);
+            center = HarnessPoint(t, 0.5f * (top + bot), 0f) - HarnessUp * NoseDrop(t);
+        }
+
+        /// <summary>Masaüstü / telefon pilot bakışı (gözlük değil): gözlükteki yerleşim dondurulduğu için ayrı tutulur.</summary>
+        bool DesktopPilotView { get { return firstPerson && !VRBridge.Active; } }
+
+        /// <summary>
+        /// Masaüstü pilot bakışında kozanın ön yarısı aşağı iner ve burnu aşağı eğilir (kullanıcı: "ön görünümü biraz
+        /// aşağı indir, burnunu biraz aşağı eğ"): pilotun önünden (t = 0,52) buruna doğru artan düşüş, burunda ~24 cm
+        /// (yaklaşık 8° eğim + 4 cm genel iniş). Gözlükte ve dış görünüşte sıfırdır.
+        /// </summary>
+        float NoseDrop(float t)
+        {
+            if (!DesktopPilotView) return 0f;
+            float u = Mathf.Clamp01((0.52f - t) / 0.52f);
+            return 0.31f * u + 0.04f * Mathf.Clamp01(u * 8f);
         }
 
         static void AddCapTri(Vector3[] verts, List<int> list, int c, int a, int b, Vector3 inside)
@@ -645,6 +677,10 @@ namespace ParaglidingSim
                 list.Add(c); list.Add(b); list.Add(a);
             }
         }
+
+        // Birinci şahısta kozanın üst yarısının basıklığı. Gözlükte 0,40 (kullanıcı orayı dondurdu); masaüstü /
+        // telefon pilot bakışında daha alçak (kullanıcı: "harnes ucu biraz aşağı insin").
+        float HarnessDeckK { get { return VRBridge.Active ? 0.40f : 0.24f; } }
 
         void BuildHarness()
         {
@@ -670,6 +706,10 @@ namespace ParaglidingSim
                     float sa = Mathf.Sin(a);
                     float ex = Mathf.Sign(ca) * Mathf.Pow(Mathf.Abs(ca), 2f / HarnessSectionPower);
                     float ey = Mathf.Sign(sa) * Mathf.Pow(Mathf.Abs(sa), 2f / HarnessSectionPower);
+                    // Birinci şahıs: kozanın üst yarısı basıktır (yüksekliğin %40'ı). Tam yüksekliğiyle burun
+                    // görüşün ortasına kadar çıkıyor, üstü açılınca da içi görünüyordu; basık ve kapalı bir güverte
+                    // olarak görüşün altında kalır.
+                    if (firstPerson && sa > 0f) ey *= HarnessDeckK;
                     verts.Add(c + right * (0.5f * w * ex) + up * (0.5f * h * ey));
                 }
             }
@@ -696,6 +736,10 @@ namespace ParaglidingSim
                     int c = (s + 1) * ring + j1;
                     int d = (s + 1) * ring + j;
                     bool upper = j >= 1 && j <= 10;
+                    // Birinci şahıs: koza kapalı bir borudur ve pilot kabuğun içinden geçer; içeriden bakınca
+                    // kabuğun üst yarısı pilotun gövdesini, omuzlarını ve üst kollarını örtüyordu. Kokpitin
+                    // arkasında üst yarı çizilmez: pilot açık bir teknede oturur gibi kendi gövdesini görür.
+                    if (firstPerson && upper && t > 0.445f) continue;
                     AddQuad((skirtZone && upper) || noseCap ? dark : body, a, b, c, d, flip);
                 }
             }
@@ -717,8 +761,9 @@ namespace ParaglidingSim
             AddHarnessRibbon(verts, stripe, 0.022f, 0.992f, 0f, 0f, 0.010f, 0.010f);
             AddHarnessRibbon(verts, stripe, 0.86f, 0.992f, 0f, 0f, 0.012f, 0.050f);
             // Kuyruk kaportasındaki yatay dikiş çizgileri (şişme bölmeler)
-            for (int q = 1; q <= 5; q++)
-                AddHarnessRibbon(verts, dark, 0.585f, 0.995f, q / 6f, 1f, 0.004f, 0.004f);
+            if (!firstPerson)       // kuyruk kaportasının üstü birinci şahısta çizilmez; dikişleri de
+                for (int q = 1; q <= 5; q++)
+                    AddHarnessRibbon(verts, dark, 0.585f, 0.995f, q / 6f, 1f, 0.004f, 0.004f);
             // Burun üstündeki havalandırma ızgarası
             AddHarnessRibbon(verts, dark, 0.06f, 0.16f, 0.80f, 1f, 0.018f, 0.018f);
 
@@ -764,6 +809,7 @@ namespace ParaglidingSim
                     float yn = Mathf.Clamp(Mathf.Abs(yOff) / Mathf.Max(0.5f * h, 1e-4f), 0f, 0.995f);
                     float xr = 0.5f * w * Mathf.Pow(1f - Mathf.Pow(yn, HarnessSectionPower), 1f / HarnessSectionPower) + 0.004f;
                     float yc = Mathf.Clamp(yOff, -0.5f * h, 0.5f * h);
+                    if (firstPerson && yc > 0f) yc *= HarnessDeckK;        // basık üst yarının yüzeyinde kalsın
                     verts.Add(c + up * yc + right * xr);
                     verts.Add(c + up * yc - right * xr);
                 }
@@ -821,13 +867,20 @@ namespace ParaglidingSim
             if (_lineMats != null)
             {
                 SetColor(_lineMats[SubLine], new Color(0.80f, 0.74f, 0.55f));      // kılıfsız aramid
-                SetColor(_lineMats[SubBrakeLine], new Color(0.90f, 0.45f, 0.10f));
+                SetColor(_lineMats[SubBrakeLine], new Color(0.42f, 0.90f, 0.16f)); // fren hattı: açık yeşil (Enzo 3 fotoğrafı)
                 SetColor(_lineMats[SubRiserA], new Color(0.12f, 0.33f, 0.85f));    // renkli (mavi) A kolonu
                 SetColor(_lineMats[SubRiserB], new Color(0.12f, 0.12f, 0.14f));
                 SetColor(_lineMats[SubArm], new Color(0.20f, 0.30f, 0.45f));       // pilot ceketi
                 SetColor(_lineMats[SubSkin], new Color(0.87f, 0.66f, 0.52f));      // ten rengi
                 SetColor(_lineMats[SubScreen], new Color(0.62f, 0.80f, 0.70f));    // alet ekranı
                 SetColor(_lineMats[SubRed], new Color(0.95f, 0.95f, 0.93f));       // harness yazısı (beyaz)
+                SetColor(_lineMats[SubYellow], new Color(0.45f, 0.24f, 0.13f));    // ahşap tutamak (kahverengi)
+                SetColor(_lineMats[SubMetal], new Color(0.62f, 0.63f, 0.65f));
+                if (_lineMats[SubMetal].HasProperty("_Metallic")) _lineMats[SubMetal].SetFloat("_Metallic", 0.8f);
+                if (_lineMats[SubMetal].HasProperty("_Smoothness")) _lineMats[SubMetal].SetFloat("_Smoothness", 0.75f);
+                SetColor(_lineMats[SubCarab], new Color(0.52f, 0.05f, 0.06f));     // karabina: koyu kırmızı
+                if (_lineMats[SubCarab].HasProperty("_Metallic")) _lineMats[SubCarab].SetFloat("_Metallic", 0.55f);
+                if (_lineMats[SubCarab].HasProperty("_Smoothness")) _lineMats[SubCarab].SetFloat("_Smoothness", 0.70f);
                 // Aynalı mavi gözlük camı: opak, metalik, çok parlak (gökyüzünü yansıtır).
                 SetColor(_lineMats[SubVisor], new Color(0.10f, 0.50f, 0.95f));
                 if (_lineMats[SubVisor].HasProperty("_Metallic")) _lineMats[SubVisor].SetFloat("_Metallic", 0.85f);
@@ -1400,7 +1453,10 @@ namespace ParaglidingSim
             float halfH = Mathf.Max(0.01f, 0.5f * (top - bot));
             float dv = Mathf.Clamp(Mathf.Abs(refHeight - 0.5f * (top + bot)) / halfH, 0f, 0.98f);
             float half = 0.5f * w * Mathf.Pow(1f - Mathf.Pow(dv, HarnessSectionPower), 1f / HarnessSectionPower);
-            return PilotToWing(HarnessPoint(t, refHeight, side * (half + 0.004f / Mathf.Max(k, 0.5f))));
+            // Birinci şahısta üst yarı basıktır: yazı da aynı oranda iner (yoksa yüzeyden kopup havada dik durur).
+            float mid = 0.5f * (top + bot);
+            float outH = firstPerson && refHeight > mid ? mid + (refHeight - mid) * HarnessDeckK : refHeight;
+            return PilotToWing(HarnessPoint(t, outH, side * (half + 0.004f / Mathf.Max(k, 0.5f))) - HarnessUp * NoseDrop(t));
         }
 
         // Hat ağacı düğümü. Düğümün adı, o düğüme ULAŞAN hattın adıdır (Enzo 3 Rigging Diagram).
@@ -1597,33 +1653,128 @@ namespace ParaglidingSim
             Vector3 cA1 = (ar1.sum + ar2.sum) / (ar1.count + ar2.count);
             Vector3 cB = (br1.sum + br2.sum + br3.sum) / (br1.count + br2.count + br3.count);
             // Kolon uçları görsel olarak ayrışsın diye A öne, B arkaya hafifçe açılır.
-            Vector3 topA1 = carab + (cA1 - carab).normalized * lenA1 + new Vector3(0f, 0f, 0.06f);
-            Vector3 topA2 = carab + (ar3.Centroid - carab).normalized * lenA2 + new Vector3(side * 0.035f, 0f, 0.06f);
+            // Gerçekte kolonlar dar bir demet halinde, neredeyse paralel durur (kullanıcının uçuş fotoğrafları): uçlar
+            // yalnızca hatların açısı kadar ayrılır. Eskiden uçlar ayrıca 14 cm açılıyordu (yelpaze gibi görünüyordu).
+            // Gözlükte eski açıklık korunur (oradaki yerleşim donduruldu).
+            float spread = VRBridge.Active ? 1f : 0.25f;
+            Vector3 topA1 = carab + (cA1 - carab).normalized * lenA1 + new Vector3(0f, 0f, 0.06f * spread);
+            Vector3 topA2 = carab + (ar3.Centroid - carab).normalized * lenA2 + new Vector3(side * 0.035f * spread, 0f, 0.06f * spread);
             // B kolonu aşağı değil geriye, pilota doğru çekilir: kolonun ucu geriye gelir, tutamakta kırılır.
-            Vector3 topB = carab + (cB - carab).normalized * lenB + new Vector3(0f, 0f, -0.08f)
+            Vector3 topB = carab + (cB - carab).normalized * lenB + new Vector3(0f, 0f, -0.08f * spread)
                            + new Vector3(0f, -0.030f, -0.110f) * bPull;
-            float rr = Mathf.Max(0.009f, r * 3f);
+            // Masaüstü pilot bakışı: koza bu bakışta aşağıda olduğu için karabina ile koza arasındaki omuz çok uzun
+            // duruyordu. Karabina 15 cm aşağıda çizilir, kolonlar o kadar uzar (uçları ve hatlar yerinde kalır);
+            // omuz kısalır.
+            if (DesktopPilotView) carab += new Vector3(0f, -0.15f, 0f);
+            // Kayış kalınlığı: gerçek kolon kayışı dardır (12-14 mm).
+            float rr = VRBridge.Active ? Mathf.Max(0.009f, r * 3f) : Mathf.Max(0.0065f, r * 2.2f);
             Vector3 split = Vector3.Lerp(carab, topA1, 0.45f);
             // Karabina ve harnese inen ana askı kayışları (kalça ve omuz kayışı)
-            AddTube(carab + new Vector3(0f, -0.045f, 0f), carab + new Vector3(0f, 0.03f, 0f), rr * 1.6f, rr * 1.6f, SubRiserB, 6);
+            if (VRBridge.Active)
+                AddTube(carab + new Vector3(0f, -0.045f, 0f), carab + new Vector3(0f, 0.03f, 0f), rr * 1.6f, rr * 1.6f, SubRiserB, 6);
             {
                 // Karabina, kokpitin yanında gövde üstündeki yuvadan çıkar; kayışlar gövdeye iner.
                 Vector3 hipAnchor = PilotToWing(HarnessPoint(0.43f, 0.19f, side * 0.21f));
                 Vector3 shoulderAnchor = PilotToWing(HarnessPoint(0.48f, 0.23f, side * 0.17f));
                 Vector3 legAnchor = PilotToWing(HarnessPoint(0.41f, 0.19f, side * 0.21f));
                 Vector3 clip = carab + new Vector3(0f, -0.045f, 0f);
-                AddTube(clip, hipAnchor, rr * 1.2f, rr * 1.2f, SubRiserB, 6);
-                AddTube(clip, shoulderAnchor, rr, rr, SubRiserB, 6);
-                AddTube(clip, legAnchor, rr, rr, SubRiserB, 6);
+                if (DesktopPilotView)
+                {
+                    // Kayışlar yerine kozadan karabinaya yükselen kalın bir omuz: kolon gövdeye birleşir. (Koza bu
+                    // bakışta basık ve aşağıda olduğu için üç kayış havada çatal gibi duruyordu.)
+                    Vector3 fc;
+                    float fw, fh;
+                    HarnessFrame(0.445f, out fc, out fw, out fh);
+                    Vector3 foot = PilotToWing(fc + new Vector3(side * 0.40f * fw, 0f, 0f));
+                    Vector3 mid2 = Vector3.Lerp(foot, clip, 0.55f) + new Vector3(side * 0.02f, 0f, 0f);
+                    // İnce bir omuz (kullanıcı ilk halini çok geniş buldu); ucu karabinanın alt yarısını içine alır.
+                    Vector3 sock = carab + new Vector3(0f, -0.030f, 0f);
+                    AddSphere(foot, 0.095f, SubRiserB);
+                    AddTube(foot, mid2, 0.092f, 0.052f, SubRiserB, 14);
+                    AddSphere(mid2, 0.052f, SubRiserB);
+                    AddTube(mid2, sock, 0.052f, 0.036f, SubRiserB, 12);
+                    AddSphere(sock, 0.036f, SubRiserB);
+                }
+                else
+                {
+                    AddTube(clip, hipAnchor, rr * 1.2f, rr * 1.2f, SubRiserB, 6);
+                    AddTube(clip, shoulderAnchor, rr, rr, SubRiserB, 6);
+                    AddTube(clip, legAnchor, rr, rr, SubRiserB, 6);
+                }
             }
-            AddTube(carab, topA1, rr, rr, SubRiserA, 6);
-            AddTube(split, topA2, rr * 0.75f, rr * 0.75f, SubRiserA, 6);
-            Vector3 bHandle = Vector3.Lerp(carab, topB, 0.62f) + new Vector3(0f, -0.015f, -0.075f) * bPull;
+            if (!VRBridge.Active)
+            {
+                // Karabina: açık renk (gümüş) alüminyum D halka, öne-arkaya duran düşey düzlemde. (Hat ağında kırmızı
+                // malzeme yok: SubRed'in adı eski, rengi beyazdır. Kırmızı istenirse yeni bir alt ağ gerekir.) Alt yarısı kozanın kumaşı
+                // (omuz) içinde kalır, üst yarısı ve kilit bileziği görünür; kolon halkası içinden geçer.
+                const int cn = 12;
+                Vector3 cc = carab + new Vector3(0f, -0.004f, 0f);
+                Vector3 prev = Vector3.zero;
+                for (int ci = 0; ci <= cn; ci++)
+                {
+                    float ca = ci * (2f * Mathf.PI / cn);
+                    // D biçimi: arka kenar düz, ön kenar kavisli
+                    float cz = Mathf.Cos(ca), cy = Mathf.Sin(ca);
+                    Vector3 pt = cc + new Vector3(0f, 0.052f * cy, (cz < 0f ? 0.020f : 0.034f) * cz);
+                    if (ci > 0) AddTube(prev, pt, 0.0065f, 0.0065f, SubCarab, 6);
+                    prev = pt;
+                }
+                // Kilit bileziği (gümüş vidalı kapak) arka düz kenarda
+                AddTube(cc + new Vector3(0f, -0.012f, -0.020f), cc + new Vector3(0f, 0.030f, -0.020f), 0.0095f, 0.0095f, SubMetal, 8);
+            }
+            if (!VRBridge.Active)
+            {
+                // Kolonlar karabinanın ÜSTÜNDEN çıkar (dikişli halka karabinanın üst kavisine asılıdır); eskiden
+                // karabinanın ortasından / dibinden başlıyor, dibine bağlıymış gibi duruyordu.
+                carab += new Vector3(0f, 0.044f, 0f);
+                split = Vector3.Lerp(carab, topA1, 0.45f);      // Baby A'nın ayrıldığı yer yeni başlangıca göre
+                AddTube(carab + new Vector3(0f, -0.014f, 0f), carab + new Vector3(0f, 0.040f, 0f), rr * 1.5f, rr * 1.15f, SubRiserB, 8);
+            }
+            // ---- Enzo 3 kolonu (Ozone'un kolon çizimine göre): bütün kayışlar koyu gri / siyah; yalnızca A kolonunun
+            // üst kısmında mavi kılıf vardır. Her kolonun ucunda gri hızlı bağlantı (maillon) ve siyah lastik kapağı
+            // bulunur. B kolonunun tutamağı sarı kayıştan üçgen bir halkadır.
+            Vector3 dA1 = (topA1 - carab).normalized;
+            AddTube(carab, topA1, rr, rr, SubRiserB, 6);
+            AddTube(Vector3.Lerp(carab, topA1, 0.62f), Vector3.Lerp(carab, topA1, 0.90f), rr * 1.18f, rr * 1.18f, SubRiserA, 8);
+            AddMaillon(topA1, dA1);
+            AddMaillon(topA2, (topA2 - split).normalized);
+            if (!VRBridge.Active)
+            {
+                // Hızlandırıcı (speed) ipi: kozanın karabinanın önündeki deliğinden çıkan beyaz ip, kolonun önünden
+                // yukarı çıkıp kancayla A kolonundaki makara sistemine bağlanır. Hızlandırıcıya basınca A kolonu
+                // kısalır (topA1 aşağı gelir); ip de onunla birlikte kısalır.
+                // Alt ucu omuzun ön yüzüne girer (masaüstü pilot bakışında omuz vardır); havada kalmaz.
+                Vector3 eyelet = carab + new Vector3(side * 0.006f, -0.144f, 0.040f);
+                // Kolondaki sistem: A kolonunun ortasında ve Baby A'nın ucunun altında birer siyah makara; beyaz ip
+                // ikisinin arasında zikzak yapar, serbest ucu kancayla (Brummel) kozadan gelen ipe bağlanır.
+                Vector3 hook = Vector3.Lerp(carab, topA1, 0.27f) + new Vector3(side * 0.006f, 0f, 0.035f);
+                Vector3 pMid = Vector3.Lerp(carab, topA1, 0.56f) + new Vector3(side * 0.012f, 0f, -0.020f);
+                Vector3 pTop = topA2 - (topA2 - split).normalized * 0.075f;
+                Vector3 pEnd = Vector3.Lerp(carab, topA1, 0.66f) + new Vector3(side * 0.010f, 0f, -0.012f);
+                AddTube(eyelet, hook, 0.0016f, 0.0016f, SubRed, 4);                  // koza ipi
+                AddSphere(hook, 0.0045f, SubMetal);                                  // kanca (Brummel)
+                AddTube(hook, pMid, 0.0016f, 0.0016f, SubRed, 4);
+                AddTube(pMid, pTop, 0.0016f, 0.0016f, SubRed, 4);
+                AddTube(pTop + new Vector3(side * 0.008f, 0f, 0f), pEnd, 0.0016f, 0.0016f, SubRed, 4);
+                AddTube(pMid + new Vector3(-0.007f, 0f, 0f), pMid + new Vector3(0.007f, 0f, 0f), 0.013f, 0.013f, SubRiserB, 10);   // makara
+                AddTube(pTop + new Vector3(-0.007f, 0f, 0f), pTop + new Vector3(0.007f, 0f, 0f), 0.013f, 0.013f, SubRiserB, 10);   // makara
+            }
+            AddTube(split, topA2, rr * 0.75f, rr * 0.75f, SubRiserB, 6);
+            Vector3 bHandle = Vector3.Lerp(carab, topB, firstPerson ? 0.74f : 0.62f) + new Vector3(0f, -0.015f, -0.075f) * bPull;
             AddTube(carab, bHandle, rr, rr, SubRiserB, 6);
             AddTube(bHandle, topB, rr, rr, SubRiserB, 6);
             // A-B sınırlayıcı kayış (140 mm) ve B kolonu tutamağı
             AddTube(Vector3.Lerp(carab, topA1, 0.80f), Vector3.Lerp(carab, topB, 0.80f), rr * 0.4f, rr * 0.4f, SubRiserB, 4);
-            AddTube(bHandle + new Vector3(-0.075f, 0f, 0f), bHandle + new Vector3(0.075f, 0f, 0f), 0.016f, 0.016f, SubRiserB, 8);
+            AddMaillon(topB, (topB - bHandle).normalized);
+            // B tutamağı: kahverengi ahşap T çubuk (kullanıcının Enzo 3 kolon fotoğrafı), kolona dik durur; el burayı
+            // kavrar. Kolona kısa siyah bir kayışla bağlıdır.
+            {
+                Vector3 hL = bHandle + new Vector3(-0.058f, 0f, 0f), hR = bHandle + new Vector3(0.058f, 0f, 0f);
+                AddTube(hL, hR, 0.0155f, 0.0155f, SubYellow, 10);
+                AddSphere(hL, 0.0150f, SubYellow);
+                AddSphere(hR, 0.0150f, SubYellow);
+                AddTube(bHandle, Vector3.Lerp(bHandle, topB, 0.25f), rr * 1.25f, rr, SubRiserB, 6);
+            }
 
             Emit(topA1, ar1, 0, r, SubLine);
             Emit(topA1, ar2, 0, r, SubLine);
@@ -1640,18 +1791,25 @@ namespace ParaglidingSim
             // Fren çekildikçe el gövdeye yakın kalarak aşağı iner (makaranın altından göğüs/bel hizasına),
             // kozanın hemen dışında ve omzun biraz önünde durur; kollar yana açılmaz.
             float handX = Mathf.Lerp(pulley.x, carab.x + side * 0.085f, brakeIn);
+            // Birinci şahıs: eller ve tutamaklar gözün önüne gelsin (yaklaşık 30 cm ileride, omuz genişliğinde).
+            // Pilot geriye alındıkça eller onunla gelir (fren ipi makaradan ele eğik iner); kolonlar ileride kalır.
+            float fpForward = firstPerson ? 0.06f - (PilotBackT - 0.12f) * GenieRace5Data.Get(harnessSize).bodyLengthM : 0f;
+            if (firstPerson) handX *= 0.90f;
             // Eller yukarı: fren tamamen boşalır, el makaranın hizasına kadar kalkar.
             float handUp = Mathf.Clamp01(side > 0 ? rightHandUp : leftHandUp) * (1f - mode)
                            * (1f - Mathf.Clamp01(brakeIn * 5f));
-            Vector3 handOnBrake = new Vector3(handX, pulley.y - 0.14f - 0.56f * brakeIn + 0.17f * handUp,
-                pulley.z - 0.02f + 0.05f * brakeIn + 0.03f * handUp);
+            Vector3 handOnBrake = new Vector3(handX, pulley.y - (firstPerson ? 0.07f : 0.14f) - 0.56f * brakeIn + 0.17f * handUp,
+                pulley.z - 0.02f + 0.05f * brakeIn + 0.03f * handUp + fpForward);
             _brakeSlack = 0.030f * (1f - Mathf.Clamp01(brakeIn * 4f)) + 0.085f * handUp;
             Vector3 toggleFree = pulley + new Vector3(0f, -0.12f, 0f);
             Vector3 toggle = Vector3.Lerp(handOnBrake, toggleFree, mode);
             AddTube(toggle, pulley, r * 1.2f, r * 1.2f, SubBrakeLine, 3);   // KRL
-            AddTube(toggle + new Vector3(0f, -0.09f, -0.03f), toggle, 0.010f, 0.010f, SubRiserB, 5);
-            AddTube(toggle + new Vector3(0f, -0.09f, 0.03f), toggle, 0.010f, 0.010f, SubRiserB, 5);
-            AddTube(toggle + new Vector3(0f, -0.09f, -0.035f), toggle + new Vector3(0f, -0.09f, 0.035f), 0.012f, 0.012f, SubRiserB, 5);
+            // Fren tutamağı: siyah dolgulu halka, üstünde mavi kayış (Enzo 3). Yan kayışlar mavi, kavranan alt kısım
+            // siyah dolgu ve ortasında mavi şerit.
+            AddTube(toggle + new Vector3(0f, -0.09f, -0.03f), toggle, 0.0075f, 0.0075f, SubRiserA, 5);
+            AddTube(toggle + new Vector3(0f, -0.09f, 0.03f), toggle, 0.0075f, 0.0075f, SubRiserA, 5);
+            AddTube(toggle + new Vector3(0f, -0.09f, -0.038f), toggle + new Vector3(0f, -0.09f, 0.038f), 0.013f, 0.013f, SubRiserB, 8);
+            AddTube(toggle + new Vector3(0f, -0.09f, -0.014f), toggle + new Vector3(0f, -0.09f, 0.014f), 0.0138f, 0.0138f, SubRiserA, 8);
             Emit(pulley, kru, 0, r, SubBrakeLine);
             _brakeSlack = 0f;
 
@@ -1675,27 +1833,70 @@ namespace ParaglidingSim
         const float PilotShoulderT = 0.487f, PilotShoulderRef = 0.27f;
         const float PilotHeadT = 0.522f, PilotHeadRef = 0.475f;
         const float PilotShoulderHalf = 0.195f;
+        /// <summary>
+        /// Birinci şahısta pilot gövde boyunca bu kadar geride oturur (istasyon farkı; M bedende ~16 cm).
+        /// Dışarıdan görünüşte pilot karabinaların hemen arkasında dik oturur: baş kolonlarla aynı hizadadır,
+        /// kokpit de yüzün 15 cm önündedir. Gözlükte bu, kolonların ve ellerin görüş alanının dışında (başın
+        /// yanında) kalması, kokpitin de yüze yapışması demekti. Gerçek kozada pilot yatık oturur, karabinalar
+        /// göğsün önündedir; birinci şahısta ona yaklaşılır: kolonlar ~45 cm ileride, 27° yanda görünür.
+        /// </summary>
+        float PilotBackT { get { return firstPerson ? 0.12f : 0f; } }      // deneme: iyice geride (~38 cm)
+        /// <summary>Birinci şahısta pilot bu kadar yüksekte oturur (m): önünü kokpitin üstünden net görsün.</summary>
+        float PilotUpRef { get { return firstPerson ? -0.07f : 0f; } }      // alçak oturur: kolonlar ve frenler yukarıda kalır
+
+        // Birinci şahısta panel daha yatıktır (görüşün altında kalsın, önü kapatmasın).
+        float CockpitTiltDeg { get { return firstPerson ? 38f : 50f; } }
+        // Birinci şahısta panel 6 cm alçaktadır: düz bakışta önü kapatmasın.
+        float CockpitRef { get { return DesktopPilotView ? 0.060f : firstPerson ? 0.145f : 0.315f; } }
+        // Birinci şahısta alet paneli kozanın burnundaki kabartıda değil, pilotun göğsünün 5-10 cm önünde durur
+        // (kucaktaki kokpit yastığı); pilot geriye alındığı için kabartı yarım metre ileride kalıyordu.
+        float CockpitT { get { return firstPerson ? PilotShoulderT + PilotBackT - 0.165f : 0.428f; } }
+
+        /// <summary>
+        /// Kokpit alet panelinin yüzü (dünya uzayı): gözlükteki gösterge buraya, panelin üstüne oturtulur; böylece
+        /// harness'in içinde kalır ve onunla birlikte hareket eder. Dönüş: +Y panelin üst kenarına (pilottan
+        /// uzağa), -Z pilota doğru (yazı pilota bakar).
+        /// </summary>
+        public void CockpitPanelWorld(out Vector3 position, out Quaternion rotation)
+        {
+            float tilt = CockpitTiltDeg * Mathf.Deg2Rad;
+            Vector3 upT = HarnessUp * Mathf.Cos(tilt) - HarnessDir * Mathf.Sin(tilt);
+            Vector3 fwdT = HarnessDir * Mathf.Cos(tilt) + HarnessUp * Mathf.Sin(tilt);
+            Vector3 local = HarnessPoint(CockpitT, CockpitRef, 0f) + upT * 0.030f;
+            position = transform.TransformPoint(local);
+            rotation = transform.rotation * Quaternion.LookRotation(-upT, fwdT);
+        }
 
         /// <summary>Omuz ekleminin harness yerel uzayındaki konumu.</summary>
         Vector3 ShoulderLocal(int side)
         {
-            return HarnessPoint(PilotShoulderT, PilotShoulderRef, side * PilotShoulderHalf);
+            return HarnessPoint(PilotShoulderT + PilotBackT, PilotShoulderRef + PilotUpRef, side * PilotShoulderHalf);
+        }
+
+        /// <summary>Kolon ucundaki hızlı bağlantı: gri metal halka ve altında siyah lastik kapak.</summary>
+        void AddMaillon(Vector3 top, Vector3 dir)
+        {
+            AddTube(top - dir * 0.030f, top - dir * 0.006f, 0.0125f, 0.0125f, SubRiserB, 8);      // lastik kapak
+            AddTube(top - dir * 0.008f, top + dir * 0.022f, 0.0085f, 0.0085f, SubMetal, 8);      // maillon
+            AddSphere(top + dir * 0.022f, 0.0085f, SubMetal);
         }
 
         /// <summary>Omuz - dirsek - bilek - el zinciri; dirsek aşağı ve hafif dışa bükülür.</summary>
         void BuildArm(int side, Vector3 grip, Vector3 gripAxis, float pull)
         {
+            // Birinci şahısta kollar %12 uzundur: pilot geride oturur, eller ilerideki tutamaklara yetişsin.
+            float ua = UpperArmLen * (firstPerson ? 1.12f : 1f), fa = ForeArmLen * (firstPerson ? 1.12f : 1f);
             Vector3 shoulder = PilotToWing(ShoulderLocal(side));
             Vector3 toGrip = grip - shoulder;
-            float reach = UpperArmLen + ForeArmLen + 0.07f;
+            float reach = ua + fa + 0.07f;
             float dist = Mathf.Clamp(toGrip.magnitude, 0.12f, reach - 0.004f);
             Vector3 dirH = toGrip.normalized;
             Vector3 hand = shoulder + dirH * dist;
             // Bilek, elin 7 cm gerisinde; iki kemikli ters kinematik omuz-bilek arasında çözülür.
-            float dw = Mathf.Clamp(dist - 0.07f, 0.06f, UpperArmLen + ForeArmLen - 0.003f);
+            float dw = Mathf.Clamp(dist - 0.07f, 0.06f, ua + fa - 0.003f);
             Vector3 wrist = shoulder + dirH * dw;
-            float along = (UpperArmLen * UpperArmLen - ForeArmLen * ForeArmLen + dw * dw) / (2f * dw);
-            float bend = Mathf.Sqrt(Mathf.Max(0f, UpperArmLen * UpperArmLen - along * along));
+            float along = (ua * ua - fa * fa + dw * dw) / (2f * dw);
+            float bend = Mathf.Sqrt(Mathf.Max(0f, ua * ua - along * along));
             // Dirsek yönü: eller yukarıdayken aşağı ve hafif dışa; fren çekildikçe dirsek geriye doğru
             // katlanır ve gövdeye yakın kalır (yana açılmaz).
             Vector3 pole = Vector3.Slerp(new Vector3(side * 0.45f, -0.80f, -0.35f).normalized,
@@ -1723,6 +1924,21 @@ namespace ParaglidingSim
             AddSphere(hand - fingerSide * 0.030f - gripAxis * (side * 0.020f), 0.020f, SubRiserB);   // başparmak
         }
 
+        static Vector3 ApronPoint(Vector3 a, Vector3 m, Vector3 b, float f)
+        {
+            return Vector3.Lerp(Vector3.Lerp(a, m, f), Vector3.Lerp(m, b, f), f);
+        }
+
+        /// <summary>Düz dörtgen (iki üçgen); malzemeler çift yüzlü olduğu için sarım yönü önemli değildir.</summary>
+        void AddQuadTris(Vector3 a, Vector3 b, Vector3 c, Vector3 d, int sub)
+        {
+            int i = _lv.Count;
+            _lv.Add(a); _lv.Add(b); _lv.Add(c); _lv.Add(d);
+            List<int> t = _lt[sub];
+            t.Add(i); t.Add(i + 1); t.Add(i + 2);
+            t.Add(i); t.Add(i + 2); t.Add(i + 3);
+        }
+
         /// <summary>Pilot: gövde, omuzlar, boyun, yüz ve güneş gözlüğü; önünde kokpit ve aletler.</summary>
         void BuildPilotBody()
         {
@@ -1731,9 +1947,9 @@ namespace ParaglidingSim
             Vector3 gx = new Vector3(1f, 0f, 0f);
             float k = HarnessScale;
 
-            Vector3 hipL = HarnessPoint(PilotHipT, PilotHipRef, 0f);
-            Vector3 midL = HarnessPoint(PilotShoulderT, PilotShoulderRef, 0f);
-            Vector3 headL = HarnessPoint(PilotHeadT, PilotHeadRef, 0f);
+            Vector3 hipL = HarnessPoint(PilotHipT + PilotBackT, PilotHipRef + PilotUpRef, 0f);
+            Vector3 midL = HarnessPoint(PilotShoulderT + PilotBackT, PilotShoulderRef + PilotUpRef, 0f);
+            Vector3 headL = HarnessPoint(PilotHeadT + PilotBackT, PilotHeadRef + PilotUpRef, 0f);
             Vector3 mid = PilotToWing(midL);
             Vector3 neckBase = PilotToWing(midL + up * 0.045f);
 
@@ -1741,47 +1957,117 @@ namespace ParaglidingSim
             Vector3 waist = PilotToWing(Vector3.Lerp(hipL, midL, 0.45f));
             Vector3 chest = PilotToWing(Vector3.Lerp(hipL, midL, 0.86f));
             AddTube(PilotToWing(hipL), waist, 0.150f, 0.135f, SubArm, 14);
-            AddTube(waist, chest, 0.135f, 0.150f, SubArm, 14);
-            AddSphere(chest, 0.150f, SubArm);
+            if (!firstPerson)
+            {
+                AddTube(waist, chest, 0.135f, 0.150f, SubArm, 14);
+                AddSphere(chest, 0.150f, SubArm);
+            }
+            if (firstPerson)
+            {
+                // Göğüs: küre yerine yassı (üstü alçak) elipsoid. Bütün malzemeler çift yüzlüdür; küre gözün 16 cm
+                // altına kadar çıkıyordu ve aşağı bakınca yakın kesme düzlemi onu kesip İÇİNİ gösteriyordu.
+                // Üstü artık omuz hattıyla aynı yüksekliktedir (gözün ~21 cm altı) ve göğüs omuzlara kadar geniştir.
+                Vector3 chestL = Vector3.Lerp(hipL, midL, 0.80f);
+                AddTube(waist, PilotToWing(chestL), 0.135f, 0.140f, SubArm, 14);
+                AddEllipsoidLocal(chestL + fwd * 0.010f, gx, up, fwd, 0.205f, 0.105f, 0.135f, SubArm);
+                // Kucak örtüsü: kozanın pilotun beline kapanan neopren yakası. Kokpitin arka kenarından bele
+                // uzanır, bacakları örter (gerçek kozada pilot bacaklarını görmez; açıkta kalınca çok uzun
+                // görünüyorlardı).
+                Vector3 deckC;
+                float deckW, deckH;
+                HarnessFrame(0.447f, out deckC, out deckW, out deckH);
+                Vector3 apronF = deckC + up * (0.5f * deckH * HarnessDeckK);
+                Vector3 apronB = Vector3.Lerp(hipL, midL, 0.50f) + fwd * 0.10f;
+                Vector3 apronM = Vector3.Lerp(apronF, apronB, 0.5f) + up * 0.035f;
+                const int an = 6;
+                for (int ai = 0; ai < an; ai++)
+                {
+                    float f0 = ai / (float)an, f1 = (ai + 1) / (float)an;
+                    Vector3 c0 = ApronPoint(apronF, apronM, apronB, f0), c1 = ApronPoint(apronF, apronM, apronB, f1);
+                    float w0 = Mathf.Lerp(0.185f * k, 0.150f, f0), w1 = Mathf.Lerp(0.185f * k, 0.150f, f1);
+                    for (int sgn = -1; sgn <= 1; sgn += 2)
+                    {
+                        // ortadan kenara iki şerit: kenar aşağı kıvrılır (yarım silindir gibi)
+                        Vector3 e0 = c0 + gx * (sgn * w0 * 0.75f) - up * 0.015f, e1 = c1 + gx * (sgn * w1 * 0.75f) - up * 0.015f;
+                        Vector3 o0 = c0 + gx * (sgn * w0) - up * 0.11f, o1 = c1 + gx * (sgn * w1) - up * 0.11f;
+                        AddQuadTris(PilotToWing(c0), PilotToWing(c1), PilotToWing(e1), PilotToWing(e0), SubRiserB);
+                        AddQuadTris(PilotToWing(e0), PilotToWing(e1), PilotToWing(o1), PilotToWing(o0), SubRiserB);
+                    }
+                }
+            }
+            if (firstPerson && !DesktopPilotView)
+            {
+                // Bacaklar: kalçadan öne, kokpitin altına (kozanın içine) uzanır. Dışarıdan görünüşte kabuğun
+                // içinde kaldıkları için çizilmezler; içeriden aşağı bakınca kucağın ve dizlerin görünür.
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    Vector3 hipS = PilotToWing(HarnessPoint(PilotHipT + PilotBackT, PilotHipRef + PilotUpRef, side * 0.10f));
+                    Vector3 knee = PilotToWing(HarnessPoint(PilotHipT + PilotBackT - 0.165f, PilotHipRef + PilotUpRef + 0.03f, side * 0.11f));
+                    Vector3 foot = PilotToWing(HarnessPoint(PilotHipT + PilotBackT - 0.32f, PilotHipRef + PilotUpRef - 0.02f, side * 0.10f));
+                    AddSphere(hipS, 0.092f, SubArm);
+                    AddTube(hipS, knee, 0.090f, 0.068f, SubArm, 12);
+                    AddSphere(knee, 0.068f, SubArm);
+                    AddTube(knee, foot, 0.066f, 0.050f, SubArm, 12);
+                }
+            }
             // Omuz hattı (trapez) ve boyun
-            AddTube(PilotToWing(ShoulderLocal(-1)), PilotToWing(ShoulderLocal(1)), 0.062f, 0.062f, SubArm, 12);
-            AddTube(chest, neckBase, 0.110f, 0.062f, SubArm, 12);            // yaka
-            Vector3 head = PilotToWing(headL);
-            AddTube(neckBase, Vector3.Lerp(neckBase, head, 0.80f), 0.050f, 0.047f, SubSkin, 10);   // boyun
+            if (!firstPerson) AddTube(PilotToWing(ShoulderLocal(-1)), PilotToWing(ShoulderLocal(1)), 0.062f, 0.062f, SubArm, 12);
+            // Birinci şahısta yaka ve boyun çizilmez (göze en yakın parçalardı, çenenin altında kalırlar).
+            if (!firstPerson) AddTube(chest, neckBase, 0.110f, 0.062f, SubArm, 12);            // yaka
+            if (!firstPerson)
+            {
+                Vector3 head = PilotToWing(headL);
+                AddTube(neckBase, Vector3.Lerp(neckBase, head, 0.80f), 0.050f, 0.047f, SubSkin, 10);   // boyun
 
-            // Baş: vizörlü uçuş kaskı. Kabuk ayrı nesnedir (rengi seçilir); burada yüzün alt yarısı,
-            // aynalı vizör, siyah kulaklıklar ve çene kayışı çizilir.
-            // Kafa: kaskın içini dolduran koyu astar / saç; yüz bunun önünde durur.
-            AddEllipsoidLocal(headL - up * 0.022f - fwd * 0.012f, gx, up, fwd, 0.104f, 0.112f, 0.120f, SubRiserB);
-            Vector3 faceL = headL + fwd * 0.046f - up * 0.058f;
-            AddSphere(PilotToWing(faceL), 0.083f, SubSkin);                                     // yanaklar / çene
-            AddSphere(PilotToWing(faceL + fwd * 0.080f + up * 0.012f), 0.014f, SubSkin);        // burun ucu
-            AddBoxLocal(faceL + fwd * 0.078f - up * 0.030f, gx, up, fwd, 0.020f, 0.004f, 0.006f, SubRiserB);   // ağız
-            AddSunglasses(headL, gx, up, fwd);
-            // Kaskın düz kulak koruması (kabuğun yanlardan aşağı inen yassı paneli) ve çene kayışı
-            Vector3 earR = headL + gx * 0.112f - up * 0.078f - fwd * 0.004f;
-            Vector3 earLft = headL - gx * 0.112f - up * 0.078f - fwd * 0.004f;
-            AddEllipsoidLocal(earR, gx, up, fwd, 0.020f, 0.058f, 0.046f, SubRiserB);
-            AddEllipsoidLocal(earLft, gx, up, fwd, 0.020f, 0.058f, 0.046f, SubRiserB);
-            Vector3 chinL = faceL - up * 0.086f + fwd * 0.012f;
-            AddTube(PilotToWing(earR - up * 0.045f), PilotToWing(chinL), 0.007f, 0.007f, SubRiserB, 5);
-            AddTube(PilotToWing(earLft - up * 0.045f), PilotToWing(chinL), 0.007f, 0.007f, SubRiserB, 5);
+                // Baş: vizörlü uçuş kaskı. Kabuk ayrı nesnedir (rengi seçilir); burada yüzün alt yarısı,
+                // aynalı vizör, siyah kulaklıklar ve çene kayışı çizilir.
+                // Kafa: kaskın içini dolduran koyu astar / saç; yüz bunun önünde durur.
+                AddEllipsoidLocal(headL - up * 0.022f - fwd * 0.012f, gx, up, fwd, 0.104f, 0.112f, 0.120f, SubRiserB);
+                Vector3 faceL = headL + fwd * 0.046f - up * 0.058f;
+                AddSphere(PilotToWing(faceL), 0.083f, SubSkin);                                     // yanaklar / çene
+                AddSphere(PilotToWing(faceL + fwd * 0.080f + up * 0.012f), 0.014f, SubSkin);        // burun ucu
+                AddBoxLocal(faceL + fwd * 0.078f - up * 0.030f, gx, up, fwd, 0.020f, 0.004f, 0.006f, SubRiserB);   // ağız
+                AddSunglasses(headL, gx, up, fwd);
+                // Kaskın düz kulak koruması (kabuğun yanlardan aşağı inen yassı paneli) ve çene kayışı
+                Vector3 earR = headL + gx * 0.112f - up * 0.078f - fwd * 0.004f;
+                Vector3 earLft = headL - gx * 0.112f - up * 0.078f - fwd * 0.004f;
+                AddEllipsoidLocal(earR, gx, up, fwd, 0.020f, 0.058f, 0.046f, SubRiserB);
+                AddEllipsoidLocal(earLft, gx, up, fwd, 0.020f, 0.058f, 0.046f, SubRiserB);
+                Vector3 chinL = faceL - up * 0.086f + fwd * 0.012f;
+                AddTube(PilotToWing(earR - up * 0.045f), PilotToWing(chinL), 0.007f, 0.007f, SubRiserB, 5);
+                AddTube(PilotToWing(earLft - up * 0.045f), PilotToWing(chinL), 0.007f, 0.007f, SubRiserB, 5);
+
+            }
 
             // Kokpit: gövdenin pilot önündeki kabarık kısmı. Pilota bakan eğik yüzde alet paneli durur.
-            const float tilt = 50f * Mathf.Deg2Rad;
+            float tilt = CockpitTiltDeg * Mathf.Deg2Rad;
             Vector3 upT = up * Mathf.Cos(tilt) - fwd * Mathf.Sin(tilt);
             Vector3 fwdT = fwd * Mathf.Cos(tilt) + up * Mathf.Sin(tilt);
-            Vector3 panel = HarnessPoint(0.428f, 0.315f, 0f);
-            AddBoxLocal(panel, gx, upT, fwdT, 0.150f * k, 0.014f, 0.085f * k, SubRiserB);             // panel (cırt bantlı yüz)
-            Vector3 face0 = panel + upT * 0.018f;
-            AddBoxLocal(face0 - gx * 0.068f + fwdT * 0.005f, gx, upT, fwdT, 0.052f, 0.007f, 0.066f, SubArm);
-            AddBoxLocal(face0 - gx * 0.068f + fwdT * 0.005f + upT * 0.008f, gx, upT, fwdT, 0.045f, 0.002f, 0.057f, SubScreen);
-            AddBoxLocal(face0 + gx * 0.066f + fwdT * 0.012f, gx, upT, fwdT, 0.040f, 0.006f, 0.070f, SubArm);
-            AddBoxLocal(face0 + gx * 0.066f + fwdT * 0.012f + upT * 0.007f, gx, upT, fwdT, 0.034f, 0.002f, 0.062f, SubScreen);
-            AddBoxLocal(face0 + gx * 0.066f - fwdT * 0.064f, gx, upT, fwdT, 0.024f, 0.007f, 0.014f, SubArm);
-            AddBoxLocal(face0 + gx * 0.066f - fwdT * 0.064f + upT * 0.008f, gx, upT, fwdT, 0.019f, 0.002f, 0.010f, SubScreen);
+            Vector3 panel = HarnessPoint(CockpitT, CockpitRef, 0f);
+            if (!DesktopPilotView)
+                AddBoxLocal(panel, gx, upT, fwdT, 0.150f * k, 0.014f, 0.085f * k, SubRiserB);             // panel (cırt bantlı yüz)
+            if (firstPerson)
+            {
+                // Yalnızca siyah panel ve altında yastığı; alet kutuları çizilmez (gösterge panelin üstündedir).
+                // Gösterge ve iki dokunmatik düğme sığsın diye dış görünüştekinden büyüktür (38 x 23 cm).
+                if (DesktopPilotView)       // köşesiz, oval yastık
+                    AddEllipsoidLocal(panel - upT * 0.045f, gx, upT, fwdT, 0.215f, 0.062f, 0.135f, SubRiserB);
+                else
+                    AddBoxLocal(panel - upT * 0.040f, gx, upT, fwdT, 0.190f, 0.056f, 0.115f, SubRiserB);
+            }
+            else
+            {
+                Vector3 face0 = panel + upT * 0.018f;
+                AddBoxLocal(face0 - gx * 0.068f + fwdT * 0.005f, gx, upT, fwdT, 0.052f, 0.007f, 0.066f, SubArm);
+                AddBoxLocal(face0 - gx * 0.068f + fwdT * 0.005f + upT * 0.008f, gx, upT, fwdT, 0.045f, 0.002f, 0.057f, SubScreen);
+                AddBoxLocal(face0 + gx * 0.066f + fwdT * 0.012f, gx, upT, fwdT, 0.040f, 0.006f, 0.070f, SubArm);
+                AddBoxLocal(face0 + gx * 0.066f + fwdT * 0.012f + upT * 0.007f, gx, upT, fwdT, 0.034f, 0.002f, 0.062f, SubScreen);
+                AddBoxLocal(face0 + gx * 0.066f - fwdT * 0.064f, gx, upT, fwdT, 0.024f, 0.007f, 0.014f, SubArm);
+                AddBoxLocal(face0 + gx * 0.066f - fwdT * 0.064f + upT * 0.008f, gx, upT, fwdT, 0.019f, 0.002f, 0.010f, SubScreen);
+            }
 
-            BuildHelmetMesh(headL - up * 0.004f - fwd * 0.010f, gx, up, fwd);
+            if (_helmet != null && _helmet.gameObject.activeSelf == firstPerson) _helmet.gameObject.SetActive(!firstPerson);
+            if (!firstPerson) BuildHelmetMesh(headL - up * 0.004f - fwd * 0.010f, gx, up, fwd);
         }
 
         /// <summary>

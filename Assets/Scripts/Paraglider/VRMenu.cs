@@ -16,14 +16,15 @@ namespace ParaglidingSim
     /// </summary>
     public class VRMenu : MonoBehaviour
     {
-        const float PanelW = 0.62f, PanelH = 0.44f;
-        const float Cols = 12f, Rows = 9f;
+        const float PanelW = 0.62f, PanelH = 0.49f;
+        const float Cols = 12f, Rows = 10f;
         const int FontPx = 48;
         const double Lat0 = 36.540, Lon0 = 29.150, MLat = 111132.0;
 
         class Cell
         {
-            public int page;                // -1 = her sayfada (sekmeler)
+            public int page;                // -1 = her sayfada (sekmeler), -2 = kokpit panelindeki düğme
+            public Transform owner;         // hücrenin durduğu yüzey (menü ya da gösterge)
             public Func<string> label;
             public Action press;
             public Func<Color> colour;
@@ -41,13 +42,19 @@ namespace ParaglidingSim
         Material _mapMat;
         Shader _shader;
         Font _font;
-        bool _open;
+        bool _open, _wasRunning;
         int _page;
         float _labelT, _hudT;
-        readonly bool[] _armed = new bool[2];
-        readonly Cell[] _held = new Cell[2];
-        readonly float[] _holdT = new float[2];
-        Cell _hoverA, _hoverB;
+        // Dokunma durumu: el (0 sol, 1 sağ) + 2 x yüzey (0 menü, 1 kokpit paneli).
+        readonly bool[] _armed = new bool[4];
+        readonly Cell[] _held = new Cell[4];
+        readonly float[] _holdT = new float[4];
+        readonly Cell[] _hover = new Cell[4];
+        readonly Cell[] _dwell = new Cell[4];
+        readonly float[] _dwellT = new float[4];
+        readonly bool[] _dwellDone = new bool[4];
+        readonly bool[] _pinchPrev = new bool[4];
+        float _idleT;
 
         ParagliderWing _wing;
         FlightSim _sim;
@@ -58,14 +65,14 @@ namespace ParaglidingSim
         readonly TextMesh[] _hudVal = new TextMesh[6];
         TextMesh _hudLine1, _hudLine2, _mapText, _mapMissing;
 
-        static readonly Color Panel = new Color(0.05f, 0.07f, 0.10f, 0.86f);
-        static readonly Color Button = new Color(0.17f, 0.23f, 0.31f, 0.96f);
+        static readonly Color Panel = new Color(0.05f, 0.07f, 0.10f, 1f);        // saydam değil: gözlükte arkası karışıyordu
+        static readonly Color Button = new Color(0.17f, 0.23f, 0.31f, 1f);
         static readonly Color Plain = new Color(0f, 0f, 0f, 0f);
         static readonly Color TabOn = new Color(0.16f, 0.42f, 0.74f, 0.98f);
         static readonly Color Green = new Color(0.16f, 0.52f, 0.26f, 0.98f);
         static readonly Color Red = new Color(0.70f, 0.20f, 0.15f, 0.98f);
         static readonly Color Orange = new Color(0.72f, 0.42f, 0.12f, 0.98f);
-        static readonly Color Grey = new Color(0.30f, 0.30f, 0.30f, 0.90f);
+        static readonly Color Grey = new Color(0.30f, 0.30f, 0.30f, 1f);
         static readonly Color Warn = new Color(1f, 0.45f, 0.30f);
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -150,6 +157,7 @@ namespace ParaglidingSim
             float cy = PanelH * 0.5f - (y + h * 0.5f) * ch;
             float sw = w * cw - 0.006f, sh = h * ch - 0.006f;
             c.local = new Rect(cx - sw * 0.5f, cy - sh * 0.5f, sw, sh);
+            c.owner = _menu;
             c.go = new GameObject("Cell");
             c.go.transform.SetParent(_menu, false);
             c.go.transform.localPosition = new Vector3(cx, cy, 0f);
@@ -158,6 +166,25 @@ namespace ParaglidingSim
             c.text = Text(c.go.transform, "Text", new Vector3(0f, 0f, -0.003f), c.textH, TextAnchor.MiddleCenter, Color.white);
             _cells.Add(c);
             return c;
+        }
+
+        /// <summary>Kokpit panelindeki (gösterge) düğme; konum ve ölçü gösterge yerel uzayında (metre).</summary>
+        void HudBtn(float cx, float cy, float w, float h, Func<string> label, Action press, Func<Color> colour)
+        {
+            Cell c = new Cell();
+            c.page = -2;
+            c.owner = _hud;
+            c.label = label;
+            c.press = press;
+            c.colour = colour;
+            c.local = new Rect(cx - w * 0.5f, cy - h * 0.5f, w, h);
+            c.go = new GameObject("HudCell");
+            c.go.transform.SetParent(_hud, false);
+            c.go.transform.localPosition = new Vector3(cx, cy, 0f);
+            c.mat = Quad(c.go.transform, "Bg", new Vector3(0f, 0f, -0.001f), w, h, Button, 20);
+            c.textH = 0.019f;
+            c.text = Text(c.go.transform, "Text", new Vector3(0f, 0f, -0.003f), c.textH, TextAnchor.MiddleCenter, Color.white);
+            _cells.Add(c);
         }
 
         void Btn(int page, float x, float y, float w, Func<string> label, Action press, Func<Color> colour = null)
@@ -245,9 +272,11 @@ namespace ParaglidingSim
             {
                 int index = i;
                 string name = tabs[i];
-                Btn(-1, i * 2.5f, 0f, 2.5f, () => L.T(name), () => SetPage(index), () => _page == index ? TabOn : Button);
+                Btn(-1, i * 2.25f, 0f, 2.25f, () => L.T(name), () => SetPage(index), () => _page == index ? TabOn : Button);
             }
-            Btn(-1, 10f, 0f, 2f, () => L.T("Kapat"), () => SetOpen(false), () => Grey);
+            Btn(-1, 9f, 0f, 3f, () => "X  " + L.T("Kapat"), () => SetOpen(false), () => Red);
+            // Her sayfanın altında boydan boya ikinci bir kapatma düğmesi.
+            Btn(-1, 0f, 9f, 12f, () => L.T("MENÜYÜ KAPAT"), () => SetOpen(false), () => Red);
 
             // ---- Sayfa 0: Uçuş ----
             Btn(0, 0f, 1f, 12f, () => _sim != null && _sim.running ? L.T("Simülatörü durdur") : L.T("Simülatörü başlat"),
@@ -320,21 +349,31 @@ namespace ParaglidingSim
             Add(3, 0f, 8f, 12f, 1f, () => L.T("Menü: Y ya da elleri 1 sn birleştir."), null, null, false);
 
             // ---- Gösterge: bakış hattının altında, öne yatık ----
-            const float hudW = 0.50f, hudH = 0.13f;
+            const float hudW = 0.50f, hudH = 0.20f;
             _hud = new GameObject("Hud").transform;
             _hud.SetParent(_root, false);
-            _hud.localPosition = new Vector3(0f, -0.40f, 0.44f);
-            _hud.localRotation = Quaternion.Euler(48f, 0f, 0f);
+            // Gösterge kokpit kabartısının üstünde, gözün 50 cm önünde ve 11° altında durur, yüzü göze dönüktür. Koltuğa
+            // sabittir (başla birlikte dönmez): başını çevirince yerinde kalır, önüne bakınca hep aynı yerdedir.
+            // Yeri her karede kokpit panelinden alınır (UpdateHud); bu değerler yalnızca kanat bulunamazsa geçerlidir.
+            _hud.localPosition = new Vector3(0f, -0.30f, 0.60f);
+            _hud.localRotation = Quaternion.Euler(40f, 0f, 0f);
             Quad(_hud, "Back", new Vector3(0f, 0f, 0.001f), hudW, hudH, Panel, 10);
             float cell = hudW / 6f;
             for (int i = 0; i < 6; i++)
             {
                 float x = (i + 0.5f) * cell - hudW * 0.5f;
-                _hudCap[i] = Text(_hud, "Cap", new Vector3(x, 0.050f, -0.002f), 0.0075f, TextAnchor.MiddleCenter, new Color(0.75f, 0.80f, 0.86f));
-                _hudVal[i] = Text(_hud, "Val", new Vector3(x, 0.024f, -0.002f), 0.024f, TextAnchor.MiddleCenter, Color.white);
+                _hudCap[i] = Text(_hud, "Cap", new Vector3(x, 0.084f, -0.002f), 0.0075f, TextAnchor.MiddleCenter, new Color(0.75f, 0.80f, 0.86f));
+                _hudVal[i] = Text(_hud, "Val", new Vector3(x, 0.058f, -0.002f), 0.024f, TextAnchor.MiddleCenter, Color.white);
             }
-            _hudLine1 = Text(_hud, "Line1", new Vector3(0f, -0.014f, -0.002f), 0.0095f, TextAnchor.MiddleCenter, new Color(0.85f, 0.88f, 0.92f));
-            _hudLine2 = Text(_hud, "Line2", new Vector3(0f, -0.042f, -0.002f), 0.0125f, TextAnchor.MiddleCenter, Warn);
+            _hudLine1 = Text(_hud, "Line1", new Vector3(0f, 0.022f, -0.002f), 0.0095f, TextAnchor.MiddleCenter, new Color(0.85f, 0.88f, 0.92f));
+            _hudLine2 = Text(_hud, "Line2", new Vector3(0f, -0.004f, -0.002f), 0.0125f, TextAnchor.MiddleCenter, Warn);
+            // Panelin alt sırasında iki dokunmatik düğme: başlat / durdur ve menü (aç / kapat). Parmak ucuyla
+            // dokunulur; el buraya uzanırken o elin freni değişmez (VRBridge.HandBusy).
+            HudBtn(-0.125f, -0.058f, 0.235f, 0.066f,
+                () => _sim != null && _sim.running ? L.T("DURDUR") : L.T("BAŞLAT"),
+                () => { if (_sim != null) _sim.Toggle(); }, () => _sim != null && _sim.running ? Red : Green);
+            HudBtn(0.125f, -0.058f, 0.235f, 0.066f,
+                () => _open ? L.T("MENÜYÜ KAPAT") : L.T("MENÜ"), () => SetOpen(!_open), () => _open ? Orange : Button);
 
             // ---- Harita: solda, pilota dönük ----
             const float mapS = 0.22f;
@@ -389,8 +428,10 @@ namespace ParaglidingSim
             _open = open;
             VRBridge.MenuOpen = open;
             if (_menu != null) _menu.gameObject.SetActive(open);
+            // Menü yüzeyinin dokunma durumu sıfırlanır (kokpit panelininki kalır: düğmeye basan parmak hâlâ orada).
             _armed[0] = _armed[1] = false;
             _held[0] = _held[1] = null;
+            _dwell[0] = _dwell[1] = null;
             if (open) SetPage(_page);
         }
 
@@ -424,17 +465,25 @@ namespace ParaglidingSim
                     c.text.transform.localScale = new Vector3(k, k, 1f);
                 }
                 Color col = c.colour != null ? c.colour() : c.press != null ? Button : Plain;
-                if (c.press != null && (c == _hoverA || c == _hoverB)) col = Color.Lerp(col, Color.white, 0.28f);
+                int hv = c.press != null ? Array.IndexOf(_hover, c) : -1;
+                if (hv >= 0)
+                {
+                    // Üstündeyken açılır; beklerken basılana kadar giderek beyazlaşır (ne zaman basılacağı görünsün).
+                    float fill = 0f;
+                    for (int d = 0; d < 4; d++)
+                        if (_dwell[d] == c && !_dwellDone[d]) fill = Mathf.Max(fill, Mathf.Clamp01(_dwellT[d] / 0.6f));
+                    col = Color.Lerp(col, Color.white, 0.25f + 0.55f * fill);
+                }
                 c.mat.color = col;
             }
         }
 
-        Cell CellAt(Vector3 p)
+        Cell CellAt(Vector3 p, Transform owner)
         {
             for (int i = 0; i < _cells.Count; i++)
             {
                 Cell c = _cells[i];
-                if (c.press == null || (c.page >= 0 && c.page != _page)) continue;
+                if (c.press == null || c.owner != owner || (c.page >= 0 && c.page != _page)) continue;
                 if (c.local.Contains(new Vector2(p.x, p.y))) return c;
             }
             return null;
@@ -447,40 +496,86 @@ namespace ParaglidingSim
             _labelT = 0f;
         }
 
-        /// <summary>Bir parmak ucunun menüyle ilişkisi: üstünde mi, içinden geçti mi.</summary>
-        Cell Poke(int hand, bool valid, Vector3 tipLocal, float dt)
+        /// <summary>
+        /// Bir parmak ucunun bir yüzeyle (menü ya da kokpit paneli) ilişkisi. Derinlik aranmaz: parmak ucu, GÖZDEN
+        /// bakıldığında hangi düğmenin üstünde görünüyorsa o düğmeyi işaret eder (gözden parmak ucuna giden ışın
+        /// yüzeyle kesiştirilir; uçtaki mavi nokta da tam o düğmenin üstünde görünür). İşaret edilen düğme açılır.
+        /// Basma: işaret ederken 0,6 s beklemek (düğme beyazlaşır), ya da başparmakla işaret parmağını sıkıştırmak
+        /// (kumandada tetik), ya da yüzeye gerçekten dokunmak. Kullanıcı iki kez "elle basma kontrolleri kötü" dedi:
+        /// el takibinin derinlik hatası yüzünden parmak yüzeyi bulamıyordu.
+        /// maxFront: parmak yüzeyin en çok bu kadar önünde olabilir (yerel birim). Kokpit panelinde küçüktür ki
+        /// fren çeken el yanlışlıkla düğmeye basmasın.
+        /// </summary>
+        Cell Poke(int idx, Transform owner, bool valid, Vector3 tipLocal, bool pinch, float maxFront, float dt)
         {
-            if (!valid)
+            bool pinchDown = pinch && !_pinchPrev[idx];
+            _pinchPrev[idx] = pinch;
+            if (!valid || owner == null || !owner.gameObject.activeInHierarchy)
             {
-                _held[hand] = null;
+                _held[idx] = null;
+                _dwell[idx] = null;
                 return null;
             }
-            Vector3 p = _menu.InverseTransformPoint(VRBridge.Origin.TransformPoint(tipLocal));
-            // Panelin önü -z yönüdür: parmak önce 3 cm önde olmalı (kurulur), sonra yüzeye değince basılır.
-            if (p.z < -0.03f)
+            Vector3 t = owner.InverseTransformPoint(VRBridge.Origin.TransformPoint(tipLocal));
+            Vector3 e = owner.InverseTransformPoint(VRBridge.Origin.TransformPoint(VRBridge.EyeLocal));
+            // Panelin önü -z yönüdür. Gözden parmağa giden ışının z = 0 düzlemini kestiği nokta:
+            Vector3 hit = t;
+            float dz = t.z - e.z;
+            if (dz > 1e-4f && e.z < 0f) hit = e + (t - e) * (-e.z / dz);
+            Cell c = t.z > -maxFront && t.z < 0.14f ? CellAt(hit, owner) : null;
+            if (t.z < -0.030f)
             {
-                _armed[hand] = true;
-                _held[hand] = null;
+                _armed[idx] = true;
+                if (_held[idx] != null && _held[idx] != c) _held[idx] = null;
             }
-            Cell c = p.z > -0.09f && p.z < 0.10f ? CellAt(p) : null;
-            bool touching = c != null && p.z > -0.008f;
-            if (touching && _armed[hand])
+            if (c != _dwell[idx])
             {
-                _armed[hand] = false;
-                _held[hand] = c;
-                _holdT[hand] = 0f;
+                _dwell[idx] = c;
+                _dwellT[idx] = 0f;
+                _dwellDone[idx] = false;
+            }
+            if (c == null)
+            {
+                _held[idx] = null;
+                return null;
+            }
+            bool touching = t.z > -0.020f;
+            bool fire = false;
+            if (pinchDown) fire = true;
+            else if (touching && _armed[idx] && !_dwellDone[idx]) fire = true;
+            else if (!_dwellDone[idx])
+            {
+                _dwellT[idx] += dt;
+                _labelT = 0f;                       // dolma rengi her karede yenilensin
+                if (_dwellT[idx] > 0.6f) fire = true;
+            }
+            if (fire)
+            {
+                _armed[idx] = false;
+                _dwellDone[idx] = true;
+                _held[idx] = c;
+                _holdT[idx] = 0f;
                 Fire(c);
             }
-            else if (touching && _held[hand] == c && c.repeat)
+            else if (_held[idx] == c && c.repeat)
             {
-                _holdT[hand] += dt;
-                if (_holdT[hand] > 0.5f)
+                // + / - düğmeleri: üstünde kaldıkça yinelenir
+                _holdT[idx] += dt;
+                if (_holdT[idx] > 0.5f)
                 {
-                    _holdT[hand] -= 0.12f;
+                    _holdT[idx] -= 0.15f;
                     Fire(c);
                 }
             }
             return c;
+        }
+
+        /// <summary>Parmak ucu kokpit panelinin (düğmelerinin) yakınında mı?</summary>
+        bool NearHud(bool valid, Vector3 tipLocal)
+        {
+            if (!valid || _hud == null) return false;
+            Vector3 p = _hud.InverseTransformPoint(VRBridge.Origin.TransformPoint(tipLocal));
+            return Mathf.Abs(p.x) < 0.33f && Mathf.Abs(p.y) < 0.20f && p.z > -0.18f && p.z < 0.10f;
         }
 
         void Update()
@@ -509,20 +604,37 @@ namespace ParaglidingSim
                 VRBridge.MenuRequest = false;
                 SetOpen(!_open);
             }
+            // Simülasyon başlayınca menü kendiliğinden kapanır (eller frene dönsün, önün açılsın).
+            bool running = _sim != null && _sim.running;
+            if (running && !_wasRunning && _open) SetOpen(false);
+            _wasRunning = running;
             float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+            for (int i = 0; i < 4; i++)
+            {
+                bool left = (i & 1) == 0;
+                bool menuSurface = i < 2;
+                Cell h = menuSurface && !_open ? null
+                    : Poke(i, menuSurface ? _menu : _hud, left ? VRBridge.TipLValid : VRBridge.TipRValid,
+                        left ? VRBridge.TipL : VRBridge.TipR, left ? VRBridge.PinchL : VRBridge.PinchR,
+                        menuSurface ? 0.40f : 0.14f, dt);
+                if (h != _hover[i]) _labelT = 0f;
+                _hover[i] = h;
+            }
+            // Menü kullanılmıyorsa (hiçbir parmak bir düğmeyi işaret etmiyorsa) 3 saniye sonra kendiliğinden kapanır.
             if (_open)
             {
-                Cell a = Poke(0, VRBridge.TipLValid, VRBridge.TipL, dt);
-                Cell b = Poke(1, VRBridge.TipRValid, VRBridge.TipR, dt);
-                if (a != _hoverA || b != _hoverB) _labelT = 0f;
-                _hoverA = a;
-                _hoverB = b;
-                _labelT -= dt;
-                if (_labelT <= 0f)
-                {
-                    _labelT = 0.2f;
-                    RefreshLabels();
-                }
+                _idleT = _hover[0] != null || _hover[1] != null ? 0f : _idleT + dt;
+                if (_idleT > 3f) SetOpen(false);
+            }
+            else _idleT = 0f;
+            PlaceHud();
+            VRBridge.HandBusyL = NearHud(VRBridge.TipLValid, VRBridge.TipL);
+            VRBridge.HandBusyR = NearHud(VRBridge.TipRValid, VRBridge.TipR);
+            _labelT -= dt;
+            if (_labelT <= 0f)
+            {
+                _labelT = 0.2f;
+                RefreshLabels();
             }
             _hudT -= dt;
             if (_hudT <= 0f)
@@ -571,11 +683,30 @@ namespace ParaglidingSim
                 string sat = SatelliteTiles.StatusText;
                 status = !string.IsNullOrEmpty(sat) ? sat
                     : _open ? ""
-                    : run ? L.T("Menü: Y ya da elleri 1 sn birleştir.")
-                    : L.T("Başlat: A ya da menüden.  Menü: Y ya da elleri 1 sn birleştir.");
+                    : L.T("Düğmeyi parmağınla göster: bekle ya da sıkıştır.");
             }
             _hudLine2.text = status ?? "";
             _hudLine2.color = sc;
+        }
+
+        /// <summary>
+        /// Gösterge kokpit alet panelinin üstünde durur: panelle aynı eğimde, yüzü pilota dönük. Yeri HER KARE ve
+        /// koltuğa GÖRE (yerel) verilir: panel de göz noktası da kanada sabit olduğu için bu değer kare içinde
+        /// kanat hareket etse de doğru kalır. (Eskiden saniyede 10 kez dünya konumu yazılıyordu; uçarken gösterge
+        /// panelin üstünde kayıyor, geride kalıyordu.)
+        /// </summary>
+        void PlaceHud()
+        {
+            if (_wing == null || _hud == null) return;
+            Vector3 hp;
+            Quaternion hr;
+            _wing.CockpitPanelWorld(out hp, out hr);
+            Vector3 seatPos = VRBridge.SeatPositionNow != null ? VRBridge.SeatPositionNow() : VRBridge.SeatPosition;
+            Quaternion seatRot = VRBridge.SeatRotationNow != null ? VRBridge.SeatRotationNow() : VRBridge.SeatRotation;
+            Quaternion inv = Quaternion.Inverse(seatRot);
+            _hud.localPosition = inv * (hp - seatPos);
+            _hud.localRotation = inv * hr;
+            _hud.localScale = Vector3.one * 0.72f;
         }
 
         void SetHud(int i, string caption, string value, Color c)

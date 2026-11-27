@@ -69,6 +69,9 @@ namespace ParaglidingSim
         // ani değişirse değişsin (dalış, zincirleme kapanma, hareketin bitmesi) gösterilen biçim bu hızlarla
         // ve hep bir önceki biçimden devam ederek izler.
         float _shLeft, _shRight, _shFrontal, _shStall, _shPulse;
+        FlightSim _flight;
+        bool _wasGrounded;
+        float _groundedT, _groundSign = 1f, _groundPitch = 95f;
 
         static float Follow(float shown, float target, float closeRate, float openRate, float dt)
         {
@@ -449,6 +452,37 @@ namespace ParaglidingSim
                 // üstünde durur, frenlenmezse önüne dalar.
                 zeta += 0.9f * Mathf.Clamp01(0.5f * (_wing.leftBrake + _wing.rightBrake) / 0.4f);
             }
+
+            // İnişten sonra kanat ayakta kalmaz: yükü ve hızı kalmayan kanopi söner ve rüzgârın ittiği yöne
+            // (rüzgâr arkadansa öne, karşıdansa arkaya) devrilip yere / suya serilir. Yatış açısı kanadın
+            // düşeceği yerdeki zemine göre seçilir (yokuşta havada kalmasın, zemine gömülmesin).
+            if (_flight == null) _flight = GetComponent<FlightSim>();
+            bool grounded = _flight != null && _flight.Landed && !_wing.mainReleased;
+            if (grounded)
+            {
+                if (!_wasGrounded)
+                {
+                    _groundedT = 0f;
+                    _groundSign = Vector3.Dot(AirModel.WindDir, transform.forward) >= 0f ? 1f : -1f;
+                    Vector3 fwd = transform.forward; fwd.y = 0f;
+                    fwd = fwd.sqrMagnitude > 1e-4f ? fwd.normalized : Vector3.forward;
+                    const float lineLen = 7.4f;
+                    Vector3 spot = transform.position + fwd * (_groundSign * lineLen);
+                    float drop = transform.position.y - SimEnvironment.SurfaceHeight(spot.x, spot.z);
+                    _groundPitch = _groundSign * (90f + Mathf.Asin(Mathf.Clamp(drop / lineLen, -0.5f, 0.95f)) * Mathf.Rad2Deg - 2f);
+                }
+                _groundedT += dt;
+                st.stall = 1f;
+                st.frontal = Mathf.Max(st.frontal, 0.45f);
+                // Kumaş yere serilirken dalgalanır, sonra durulur.
+                st.pulse = 0.0012f + 0.5f * Mathf.Exp(-_groundedT / 2.2f) * Mathf.Sin(_t * 7f);
+                pitchT = _groundPitch;
+                rollT = 0f;
+                yawT = 0f;
+                omega = 1.5f;       // yavaş, ağır bir devrilme (~2-3 s)
+                zeta = 1.0f;        // yere çarpınca geri sekmez
+            }
+            _wasGrounded = grounded;
 
             Spring(ref _pitch, ref _pitchV, pitchT, omega, zeta, dt);
             Spring(ref _roll, ref _rollV, rollT, omega, zeta + 0.1f, dt);

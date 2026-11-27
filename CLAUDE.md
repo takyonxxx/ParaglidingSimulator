@@ -138,8 +138,14 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
   arazi biçimi evet (gerçek yükseklikten eğim / güneşlenme, sırt-çukur, rüzgâr altı, tetik araması; deniz
   elenir). Güneş: kaynak seçimi sabit 14:00 güneşiyle yapılıyordu -> artık o anki saat (açılışta 13:00 = güneş
   öğlesi); güneş modelinin enlemi 38° idi -> 36,54°. Yüzey örtüsü (kuruluk / orman) üretilmiş gürültüydü ->
-  uydu görüntüsü indiyse zoom 12 karolarının renginden okunur (`SimEnvironment.Cover`, `RealLandCover`,
-  `SatelliteTiles.ReadLandCover`); kaba renk sınıflaması, yamaç gölgesi ormana kayabilir. İlk açılışta
+  uydu görüntüsü indiyse zoom 12 karolarının renginden okunur (`SatelliteTiles.ReadLandCover` ->
+  `SimEnvironment.ClassifyCover` -> `Cover`). Sınıflama görüntünün kendi dağılımına göredir (yalnızca kara
+  hücrelerinin parlaklık ve yeşillik yüzdelikleri): orman = koyu yarı + ortalamadan yeşil; kuru = parlak yarı +
+  ortalamadan az yeşil, ayrıca en parlak %10. İlk sürüm sabit eşik kullanıyordu ve arazinin %58'ini orman,
+  %11'ini kuru sayıyordu (kasaba ve çıplak yamaç bile kuru çıkmıyordu); yeni kural önbellekteki gerçek karolarla
+  Python'da denendi: orman 0,39, kuru 0,23, Ovacık / Hisarönü ve Babadağ'ın çıplak yamacı kuru çıkıyor. Oyunda
+  `Player.log` içinde "Yüzey örtüsü (uydu görüntüsünden): ..." satırı ortalamaları yazar. Yamaç gölgesi hâlâ
+  ormana kayabilir. İlk açılışta
   (görüntü inmeden) eski kural çalışır; termikler oturum içinde yeniden seçilmez. Özet `Player.log` içinde
   "Termik kaynakları: ..." satırında.
 - "Simülatörü başlat" saati `AirModel.StartHour` değerine alır (ayarlar panelinde "Başlangıç saati", varsayılan
@@ -163,6 +169,9 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
 
 ## 1700 m kalkış alanı (kullanıcının fotoğraflarından)
 
+> Şu an çizilmiyor: `SimEnvironment.SurfaceObjects = false` (yüzeyde yalnızca uydu görüntüsü). Aşağıdakiler
+> bayrak açılırsa geçerlidir.
+
 - Pist tam denize (265°, `PadHeadingDeg`) bakan açık renkli beton eğik düzlemdir (68 x 64 m), ortasında pusula gülü; arkasında taş
   döşeli hazırlık alanı, onun arkasında boyunca ahşap restoran + teras, kuzey ucunda iki katlı bölüm.
 - Teleferik üst istasyonu (koyu çatı, kırmızı duvar) pistin sağ ön çaprazında, sırtın burnundadır; denizden
@@ -180,6 +189,17 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
   buruşur. Pilotun sağ ucunda ENZO 3, sol ucunda amblem + OZONE, ortada amblem (önde) + OZONE (arkada).
   Harflerin üstü iki uçta da kanat ortasına bakar; yön denemesi ayna görüntüsünü önler (işareti `> 0`).
   **Bu yönler kullanıcı tarafından son haliyle onaylanmadı**; panelde iki "çevir" kutusu geçici olarak duruyor.
+
+## Doğrulanmış durum (27 Kasım 2026, masaüstü Windows makinesi)
+
+- Öbür makineden gelen dört commit (uydu dokusu, gök, uçuş modeli düzeltmeleri, termik yenileme, küçük harita, VR
+  ve Android altyapısı) burada Unity ile derlendi (`Logs/BuildResult.txt`: 18:24, 0 hata) ve oyun hatasız açıldı
+  (`Player.log` temiz). Uydu önbelleği bu makineye indi (112 MB). Yani yukarıda "derlenmedi" diye geçen
+  masaüstü tarafı derleniyor; **davranışı ve görüntüsü hâlâ kullanıcı onayı bekliyor**. VR ve Android APK
+  derlemeleri denenmedi.
+- Makinenin ekran kartı tümleşik (Intel UHD 630); kullanıcı bunu sorun etmiyor, kare hızı ölçülmedi.
+- `Claude outputs/` (12 ekran görüntüsü) depodan silindi. `ozoneenzo3.zip` kullanıcının isteğiyle depoda kalıyor
+  (üreticinin herkese açık belgeleri).
 
 ## Doğrulanmamış / açık konular
 
@@ -204,8 +224,15 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
   Menüye yeni eklenen yazıların İngilizcesi `Loc.cs` içinde yok (Türkçe kalır).
 - `Assets/Scripts/VRBridge/` (`ParaglidingSim.VRBridge`): statik `VRBridge` köprüsü. `Assets/Scripts/ParagliderVR/`
   (`ParaglidingSim.VR`): `VRRig`. XR Hands paketi varsa `PG_XR_HANDS` tanımlanır; yoksa yalnız kumanda çalışır.
-  Paket sürümleri `manifest.json` içine yazılmadı; kullanıcı Package Manager'dan kurar (OpenXR Plugin, XR Hands).
-- Kamera `ParagliderWing.PilotEyeWorld` noktasına oturur, pilot gövdesi gizlenir (`showPilot = false`).
+  Paketler `manifest.json` içine yazıldı (bu editörün önerdiği sürümler): `com.unity.xr.openxr` 1.18.0,
+  `com.unity.xr.hands` 1.9.0, `com.unity.xr.management` 4.7.0. XR Hands kurulunca `PG_XR_HANDS` tanımlanır ve
+  `VRRig` içindeki el takibi kodu ilk kez derlenir (**o yol daha önce hiç derlenmedi**). Elle yapılması
+  gerekenler: Project Settings > XR Plug-in Management > Android sekmesinde OpenXR, altında "Meta Quest Support"
+  ve "Hand Tracking Subsystem". Masaüstü (Standalone) sekmesinde OpenXR işaretlenmemeli, yoksa oyun gözlük arar.
+  Masaüstü makinesinde (Windows) Unity'nin **Android Build Support modülü kurulu değil**: Quest / Android APK
+  orada derlenemez, Unity Hub'dan eklenmeli.
+- Kamera `ParagliderWing.PilotEyeWorld` noktasına oturur; pilot gövdesi **çizilir** (`firstPerson = true`,
+  `showPilot = true`), aşağıdaki "Gözlükte birinci şahıs" bölümüne bak.
 - Fren = baş yüksekliği - el yüksekliği: `clamp01((fark - 0.05) / 0.55)`, eğri yok. Ağırlık = başın yana eğilmesi.
   Sağ çubuk = hızlandırıcı, A = başlat / durdur, sol Y ya da iki eli 1 sn birleştirmek = menü, sol X = yeniden ortala.
   Bu eşikler tahmindir, gözlükte ayarlanmalı.
@@ -213,6 +240,86 @@ Kılavuzdaki davranış tariflerine göre `FlightSim.cs` içinde yapılanlar (hi
   Quest'te ETC2 / ASTC). `BuildTools.BuildQuest` (menü ya da `Logs/BuildQuestRequest.flag`) -> `Build/ParaglidingSimQuest.apk`.
 - Açık: Quest'te bellek ve kare hızı (16 uydu parçası, 52 km etek, bulutlar), çalışma anında `Texture2D.Compress`'in
   Android'de ne ürettiği, gözlükte yükleme ilerleme yazısının (IMGUI) görünmemesi.
+
+## Gözlükte birinci şahıs (27 Kasım 2026; Quest 2'de çalışıyor, son hali gözlükte onaylanmadı)
+
+- Quest APK bu makinede derleniyor (Android Build Support kuruldu) ve gerçek VR uygulaması olarak açılıyor;
+  eller algılanıyor. `Assets/Editor/QuestXrSetup.cs` OpenXR yükleyicisini ve özellikleri (Meta Quest, el takibi,
+  `metahandmeshdata` yalnızca el izni manifestte çıksın diye) koddan açar; `BuildQuest` bunu çağırır. Elle ayar
+  gerekmez. Derleme günlüğündeki OpenXR doğrulama `NullReferenceException`'ı zararsızdır.
+- **Unity gözlük görüntüsünü kameranın yerel duruşundan çizmez**: gözlüğün ham baş duruşunu kameranın ÜST
+  nesnesine uygular. Ortalama / kaydırma bu yüzden `VRRig._track` (izleme uzayı) üzerinde yapılır.
+- **Görüş sanal başa kilitlidir** (`VRRig.ApplyHead`): bakış yönü gözlükten, gözün yeri gövdeden gelir
+  (`PilotEyeWorld` + `VRBridge.EyeOffset`: boyun ekseni çevresinde dönüş, aşağı kayma en çok 6 cm). Gerçek baş
+  konumu kullanılınca göz gövdeden 20-30 cm uzaklaşıyor, kollar yarım, gövde eksik görünüyordu. Bedeli: öne /
+  yana eğilince görüntü kaymaz. Ağırlık kaydırma hâlâ gerçek başın yana kaymasından okunur.
+- **Asıl "vücut eksik" nedeni yakın kesme düzlemiydi:** `SimEnvironment` arazi kurulurken kameraya 0,5 m yazıyor
+  ve bu `VRRig`'in ayarından SONRA çalışıyor; gözün yarım metre yakınındaki her şey (göğüs, omuz, üst kol)
+  çizilmiyor, ön kol ve bacaklar kesik görünüyordu. Artık gözlükte yazılmaz ve `VRRig` her karede 4 cm'ye
+  zorlar. Bundan önce yapılan "pilotu geri çek" ayarları bu hatayı telafi etmeye çalışıyordu; fazla gelebilir.
+- **Bütün malzemeler çift yüzlüdür** (`_Cull 0`): göz bir parçaya yakın kesme düzleminden (4 cm) fazla yaklaşırsa
+  parça kesilir ve İÇİ görünür ("içim gözüküyor" şikâyeti). Birinci şahısta göze yakın parçalar bu yüzden yok ya
+  da alçak: baş, kask, boyun, yaka ve omuz çubuğu çizilmez; göğüs yassı elipsoiddir; kozanın kokpit arkasındaki
+  üst yarısı çizilmez; bacakları kucak örtüsü (neopren yaka) kapatır (açıkta "çok uzun" görünüyorlardı).
+- Birinci şahısta pilot gövde boyunca geride (`PilotBackT` 0,12) oturur, yükseltilmez (`PilotUpRef` 0: kullanıcı
+  kolonları ve sıfır fren elini daha yukarıda istedi), göz omuz hattının önündedir; eller 6 cm öne alınır
+  (`fpForward`), sıfır frende el makaranın 7 cm altındadır. Gerçek elde sıfır fren = el göz hizasının 5 cm üstü
+  (`VRRig.BrakeZeroAboveM`). Alet paneli birinci şahısta göğsün 5-10 cm önünde, alçakta, düz siyah bir yastıktır
+  (`CockpitT` / `CockpitRef` özellikleri; alet kutuları çizilmez). Gösterge kokpit panelinin üstündedir
+  (`CockpitPanelWorld`, `VRMenu.UpdateHud`), harness'e sabittir. Panel renkleri opaktır.
+- Sonraki tur (gözlükte görülmedi): `PilotUpRef` -0,07 (kolonlar daha yukarıda), `CockpitRef` 0,185, panel 38 x 23 cm,
+  B tutamağı kolonun %74'ünde. Kokpit panelinde iki dokunmatik düğme var (`VRMenu.HudBtn`: BAŞLAT / DURDUR, MENÜ);
+  el panele uzanırken o elin freni donar (`VRBridge.HandBusyL/R`). Düğmeye dokunarak ya da üstünde 0,8 s
+  bekleyerek basılır (`VRMenu.Poke`; kullanıcı "el kontrolleri çok zayıf, menüyü kapatamadım" dedi). El eklemleri
+  ve uç küresi her zaman üstte çizilir (`VRPanel` `_ZTest` 8). `Assets/Editor/QuestManifest.cs` Quest APK
+  bildirimine `com.oculus.feature.BOUNDARYLESS_APP` ekler (koruma duvarı çizilmesin; üretilen bildirimde
+  doğrulandı, gözlükte etkisi doğrulanmadı).
+- **Titreme (kullanıcı: "pilot ve kolonlar sürekli titriyor"):** `VRBridge.SeatPosition` `FlightSim.Update`'in
+  başında yazılır, kanat aynı karede sonra hareket eder; kamera kanadı bir kare geriden izliyordu. `VRRig` artık
+  koltuğu çizimden hemen önce `VRBridge.SeatPositionNow / SeatRotationNow` ile okur. Ayrıca görüş kilidi anlık
+  değil yumuşatılmış (0,35 s) baş konumuna göredir (`VRRig.SmoothHead`): hızlı baş hareketi birebir geçer,
+  kalıcı kayma sıfırlanır. Menü simülasyon başlayınca kapanır, altında boydan boya "MENÜYÜ KAPAT" vardır;
+  bekleyerek basma 0,6 s, düğme beklerken beyazlaşır. Gözlükte doğrulanmadı.
+- Sonraki tur (gözlükte görülmedi): gösterge her kare koltuğa göre yerel konumla yerleşir (`VRMenu.PlaceHud`;
+  eskiden 10 Hz dünya konumu yazılıyor, uçarken panelin üstünde kayıyordu). Koltuk çerçevesi 8° geriye yatık
+  (`VRBridge.SeatReclineDeg`; 45° yukarı bakınca kanadın tamamı görünür, editör resmi `fp_yukari45.png`).
+  `PilotBackT` 0,15, kollar birinci şahısta %12 uzun (tutamağa yetişsin), panel alçak ve yatık (`CockpitRef`
+  0,125, eğim 30°), kozanın üst yarısı t > 0,375'ten sonra çizilmez. Dokunma artık derinlik aramaz: gözden
+  parmak ucuna giden ışın yüzeyle kesiştirilir, işaret edilen düğmeye 0,6 s bekleyerek, sıkıştırarak
+  (`VRBridge.PinchL/R`; kumandada tetik) ya da dokunarak basılır. Menü 3 s kullanılmazsa kapanır.
+- Sonraki tur (kullanıcı derleyecek; gözlükte görülmedi): kozanın üst yarısı birinci şahısta basık ve kapalı
+  (`HarnessDeckK` 0,40; tam yükseklikte burun görüşü kapatıyor, açılınca içi görünüyordu), `PilotBackT` 0,19, eller
+  pilotla birlikte geride kalır (`fpForward`), koltuk 16° yatık, panel göğsün ~17 cm önünde (eğim 38°). Gözlükte
+  uydu parçaları 2048 yerine 4096 (`SatelliteTiles.ChunkSize`, bellek >= 5 GB; Quest'te bellek yeterliliği
+  doğrulanmadı). **Derlemeyi kullanıcı kendi yapar** ("derleme işlemini bana bırak"): bayrak bırakma.
+- **`Assets/Editor/FpCapture.cs`**: gözlükteki görünümü editörde resme çeker (`Logs/FpCapture.flag` ya da menü ->
+  `Logs/fp_*.png`, sonuç `Logs/fp_result.txt`). Aynı göz kayması ve yakın düzlemle çeker; gözlük değişikliklerini
+  APK kurmadan önce bununla denetle. Unity'yi öne almak için `SetForegroundWindow` + Alt tuşu gerekir
+  (`AppActivate` her zaman işe yaramıyor); bayraklar yalnızca kod yeniden yüklenince okunur (bir betiğe dokun).
+- Sanal kollar fren değerine göre tutamağa uzanır, gerçek eli birebir izlemez; gerçek el eklemleri ayrıca küçük
+  kürelerle çizilir. Açık: tam aşağı (80°) bakınca göğsün arkasında koltuk görünür (sırt yok).
+
+## Windows derlemesinde siyah ekran (27 Kasım 2026)
+
+- Belirti: oyun açılır, yalnızca siyah ekran. `Player.log`: "Couldn't find the required resources for the
+  ScreenSpaceAmbientOcclusion render feature" + `NullReferenceException` (URP işleyicisi kurulamıyor), sonra her
+  karede "Blitter is already initialized".
+- Neden: Quest / Android derlemesi `Assets/Settings/UniversalRenderPipelineGlobalSettings.asset` içindeki
+  `m_RuntimeSettings.m_List`'ten SSAO kaynaklarını (rid ...4113, ...4114) çıkarmış halde bırakıyor; etkin platform
+  Android'ken yapılan Windows derlemesi bu listeyi kullanıyor (PC işleyicisinde SSAO var).
+- İlk düzeltme (dosyayı geri al + `BuildWindows` önce platformu Windows'a çevirsin) yalnızca BİR derleme tuttu:
+  her derleme listeyi yeniden soyulmuş bırakıyor, sonraki derleme siyah ekran veriyor. Kalıcı çözüm: SSAO
+  özelliği `Assets/Settings/PC_Renderer.asset`'ten kaldırıldı (artık o kaynaklara ihtiyaç yok). Görüntüde hafif
+  temas gölgesi kaybı dışında fark beklenmez. Bu düzeltmeyle derlenip açıldığı **doğrulanmadı**.
+
+## Pilot gözünden bakış: masaüstü ve telefon (derlenmedi, oyunda görülmedi)
+
+- Kullanıcı gözlük ayarlarını "böyle kalsın" diye dondurdu (başı döndü); ardından aynı bakışı PC ve Android'e istedi,
+  "pilot hep karşıya bakıyormuş gibi".
+- `OrbitCamera.PilotView` (statik): panelde "Pilot gözünden bakış (V)" düğmesi ya da V tuşu. Kamera `LateUpdate`'te
+  `ParagliderWing.PilotEyeWorld` noktasına oturur, harness yönüne 6° aşağı bakar; baş hareketi yok, fare / dokunuş
+  çevirmez. Yakın kesme 0,05 m ve görüş açısı 78° (çıkınca eskisi geri gelir). `FlightSim` bu bayrakla
+  `firstPerson`'ı açar (gözlükle aynı gövde / koza / panel geometrisi; koltuk yatıklığı yalnızca gözlüktedir).
 
 ## Güneş ışığı ve bulut gölgeleri (oyunda görülmedi)
 

@@ -125,6 +125,19 @@ namespace ParaglidingSim
         public float ReserveOpen { get; private set; }
         /// <summary>Son iniş yedekle mi yapıldı.</summary>
         public bool LandedUnderReserve { get; private set; }
+        /// <summary>İniş suya mı oldu (deniz / lagün)?</summary>
+        public bool LandedOnWater { get; private set; }
+
+        /// <summary>İniş anının görüntüsü: karada toz (sert inişte), suda her zaman su sıçraması.</summary>
+        void LandingEffect(Vector3 pos, float sinkMs, float dustScale)
+        {
+            LandedOnWater = SimEnvironment.WaterDepth(pos.x, pos.z) > 0.3f;
+            float surface = SimEnvironment.SurfaceHeight(pos.x, pos.z);
+            if (LandedOnWater)
+                DustPuff.SpawnSplash(new Vector3(pos.x, surface, pos.z), Mathf.Clamp(0.35f + sinkMs / 5f, 0.4f, 1.5f));
+            else if (sinkMs > 1.5f)
+                DustPuff.Spawn(new Vector3(pos.x, surface, pos.z), Mathf.Clamp(sinkMs / dustScale, 0.25f, 1.3f));
+        }
         float _curlL, _curlR;       // yere değen kanat ucunun kıvrılma oranı
 
         /// <summary>
@@ -327,7 +340,7 @@ namespace ParaglidingSim
                 Landed = true;
                 LandedUnderReserve = true;
                 LandingSinkMs = Mathf.Max(0f, vertical);
-                DustPuff.Spawn(new Vector3(pos.x, ground - GroundContactM, pos.z), Mathf.Clamp(LandingSinkMs / 5f, 0.5f, 1.2f));
+                LandingEffect(pos, Mathf.Max(LandingSinkMs, 2.5f), 5f);
                 LandingSpeedKmh = GroundSpeedKmh;
                 _bank = 0f;
                 transform.rotation = Quaternion.Euler(0f, heading, 0f);
@@ -536,6 +549,8 @@ namespace ParaglidingSim
             }
             Landed = false;
             running = true;
+            // Gözlük: uçuş başlarken görünüm o anki baş konumuna ve bakış yönüne ortalanır.
+            if (VRBridge.Active) VRBridge.RecenterRequest = true;
             // Her uçuş ayarlardaki başlangıç saatinde başlar (varsayılan 13:00, temmuz); saat gerçek hızda akar ve
             // termikler güneşi izler.
             AirModel.TimeOfDay = AirModel.StartHour;
@@ -585,20 +600,41 @@ namespace ParaglidingSim
             }
         }
 
+        bool _showPilotBefore = true;
+
         void Update()
         {
             if (!Application.isPlaying || _wing == null) return;
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
-            // VR: kamera pilotun gözüne oturur (VRRig bu konumu okur); gözlük etkinken pilot gövdesi gizlenir
-            // (kamera kaskın içinde kalmasın), başlat / durdur isteği ve kumanda çubuğundan hızlandırıcı uygulanır.
+            // VR: kamera pilotun gözüne oturur (VRRig bu konumu okur); gözlük etkinken kanat birinci şahıs çizilir
+            // (harness, gövde, kollar ve tutamaklar görünür; yalnızca baş çizilmez), başlat / durdur isteği ve
+            // kumanda çubuğundan hızlandırıcı uygulanır.
             VRBridge.SeatPosition = _wing.PilotEyeWorld;
-            VRBridge.SeatRotation = transform.rotation;
+            VRBridge.SeatRotation = transform.rotation * Quaternion.Euler(-VRBridge.SeatReclineDeg, 0f, 0f);
             VRBridge.HasSeat = true;
+            if (VRBridge.SeatPositionNow == null)
+            {
+                VRBridge.SeatPositionNow = () => _wing != null ? _wing.PilotEyeWorld : VRBridge.SeatPosition;
+                VRBridge.SeatRotationNow = () => this != null
+                    ? transform.rotation * Quaternion.Euler(-VRBridge.SeatReclineDeg, 0f, 0f) : VRBridge.SeatRotation;
+            }
+            VRBridge.Flying = running;
             if (VRBridge.Active)
             {
-                if (_wing.showPilot) _wing.showPilot = false;
+                if (!_wing.firstPerson) { _wing.firstPerson = true; _wing.showPilot = true; }
                 if (VRBridge.ToggleRequest) Toggle();
                 _wing.speedBar = Mathf.Clamp01(_wing.speedBar + 0.6f * VRBridge.SpeedBarRate * dt);
+            }
+            else
+            {
+                // Masaüstü / telefon: pilot gözünden bakış açıksa kanat birinci şahıs çizilir (gövde görünür).
+                bool fp = OrbitCamera.PilotView;
+                if (_wing.firstPerson != fp)
+                {
+                    if (fp) { _showPilotBefore = _wing.showPilot; _wing.showPilot = true; }
+                    else _wing.showPilot = _showPilotBefore;
+                    _wing.firstPerson = fp;
+                }
             }
             VRBridge.ToggleRequest = false;
             ReadGamepad(dt);
@@ -1070,9 +1106,8 @@ namespace ParaglidingSim
                 _curlL = 0f; _curlR = 0f;
                 if (_man != null) { _man.groundCurlLeft = 0f; _man.groundCurlRight = 0f; }
                 LandingSinkMs = Mathf.Max(0f, sink - airLift + (_man != null ? _man.SinkRate : 0f));
-                // Sert inişte toz kalkar; yumuşak inişte neredeyse hiç.
-                if (LandingSinkMs > 1.5f)
-                    DustPuff.Spawn(new Vector3(pos.x, ground - GroundContactM, pos.z), Mathf.Clamp(LandingSinkMs / 6f, 0.25f, 1.3f));
+                // Karada sert inişte toz kalkar (yumuşak inişte neredeyse hiç); suda her zaman su sıçrar.
+                LandingEffect(pos, LandingSinkMs, 6f);
                 LandingSpeedKmh = Mathf.Abs(_speed) * 3.6f;
                 _bank = 0f;
                 _bankV = 0f;
